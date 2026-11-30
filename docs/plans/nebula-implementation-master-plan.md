@@ -29,6 +29,18 @@ M-0のDB検証範囲:
 - 適用前後で既存publicの6テーブル名とRLS状態、導入済み拡張一覧が一致。既存アプリのテーブルへの書込やAuth/API公開設定の変更は行っていない。専用4テーブルはRLS有効・許可policyなし、anon/authenticatedのschema権限と実読取は拒否。advisorの追加INFOは意図した閉鎖状態（RLS Enabled No Policy）だけ。既存のパスワード保護WARNは適用前から同じであり、他アプリのAuth設定を無断変更しない。
 - クラウドでの保存・グラフ探索の成立性は確認済み。PGroonga/pgvector索引、日本語ハイブリッド検索、本人認証/MCP、実データ移行、星空UIのクラウド接続は未検証。専用区画には識別可能な架空データだけを残してあり、通常のNebula画面やChatGPT接続先はまだ切り替えていない。
 
+M-0の日本語検索・接続検証（2026-11-30本人指示）:
+- 日本語検索用のvector/PGroongaを新しい非公開`nebula_search_extensions`へ追加し、`nebula_feasibility`の試験専用検索表と関数だけを追加する。既存の学習用テーブル・索引・Auth設定は変更しない。旧検索と本データは切り替えない。
+- Given: 意味を読める架空の日本語20問と期待記録、紛らわしい候補、別所有者/非共有/削除/旧版の囮。When: 日本語キーワード＋BGE-M3のベクトル順位をRRFで統合しbge-reranker-baseで再順位付けする。Then: 期待記録のtop-5到達16/20以上、非共有・別所有者・削除・旧版の漏出0、返却IDの捏造/重複0を確認する。これは英中モデルの多言語対応保証ではない。速度比較は行わない。
+- 現存の旧20問生成器はtopic番号と候補IDだけの契約試験であり、日本語品質の証明には使えない。今回の実文20問を固定して保存し、結果を見て問題を調整しない。機能の契約検査とモデル品質検査を区別する。
+- 試験手順: `scripts/cloud/search-feasibility/evaluate.mjs prepare <空き出力先>`を既存Wrangler認証の一時環境変数で実行し、架空データだけのseed/query SQLを生成する。setupを原子的に適用後、seedを確定して別要求で各queryを実行する。結果のcase_idを検証して順序付きcandidates.json、keywords.sqlの結果をkeywords.jsonへ保存し、evaluateを実行する。問い合わせ文はIntl.Segmenterで語へ分けたOR検索と、原文のEmbeddingを使い、期待IDや手書きkeywordを検索語の生成に使わない。PGroongaスコア取得のためのenable_seqscan=offは試験関数内だけで、接続全体や既存アプリへ設定しない。
+- コーパスは20本文＋4つの紛らわしい本文と、除外境界の4件。候補全件が40件以内に収まる小規模試験なので本番規模の候補選別の保証にはしない。top1/MRR/統合段階top5/語句検索のhit件数も記録する。is_current=falseの囮は別IDであり、同一IDの改訂保持は先行の保存試験で確認する。適用前後に既存public構成・導入済み拡張・advisorを照合し、拡張が作成する補助schema/イベントも確認する。撤去は来歴照合付きteardownで外部依存時に全体を中止する。
+- 共用Supabase AuthのOAuth tokenは既存のauthenticated権限を持ち、OIDC scopeだけでは学習テーブルへの権限を制限できない（公式Token Security参照）。既存学習側の権限変更を避けるため、この方式は共用先で有効化しない。Cloudflare公式のOAuth Provider＋GitHub本人ID制限を接続検証の候補とする。専用DB権限・無料枠・未認証拒否を確認後に架空データ用の接続だけを追加し、本番接続は保持する。
+- 日本語検索の実測結果: 20問すべてで正のPGroongaスコアを持つ候補を取得。キーワード単体の確認も20/20。BGE-M3＋RRF段階はtop1=16/20、top5=19/20。bge-reranker-base後はtop1=7/20、top5=20/20、MRR=0.62917で、囮混入/ID捏造/重複は0（検出時は試験中止）。top5の16/20条件だけは通過したが順位を劣化させ、逆の投資方針を1位にする例もあり、採用しない。多言語rerankerの成立性は未解決。結果の固定版は`script`配下の`result-cloudflare.json`を参照する。
+- 試験の補正: keywordの疎通確認ラベル1件だけ、本文にない「自動化」から実在する「実験 条件」へ修正。これは順位計算に使わないラベルで、20問・本文・正解ID・モデル・合格条件は変更していない。PGroongaスコアが0でも成功扱いしない検査を追加して候補SQLだけを再取得し、20問のモデル評価は1回実行した。速度比較は未実施。
+- 検証後も既存publicの6テーブル名/RLS状態と既存イベント一覧は一致。追加拡張の関数は専用拡張schemaとPGroongaの補助schemaに収まり、学習用テーブルの変更なし。追加INFOは閉鎖した試験表のRLS policyなしだけで、新規WARN/ERRORなし。新しい検索表と索引は固定試験時221,184 bytes。取り消しは専用teardownを使い外部依存時は中止する。
+- 接続準備: 本人の明示承認を受け、GitHubの本人アカウントに「Nebula 接続試験」（application 4068531）を作成済み。callbackは`https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback`に固定し、wildcardとDevice Flowは無効。秘密鍵の生成・入力は本人操作が必要。リポジトリ外の`%LOCALAPPDATA%/Nebula/cloud-probe.env`を空の貼付先として用意した。秘密値は返信・Gitへ載せない。Cloudflare側のMCP実装/配置とOAuth通し試験は未完了であり、登録完了だけで接続成功とはしない。
+
 ### 公式仕様で確認した無料枠と限界
 
 2026-11-29に公式資料を確認した。数値は無料プランの上限であり、既存利用と他プロジェクトの消費分を差し引く。
