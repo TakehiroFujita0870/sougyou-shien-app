@@ -39,6 +39,7 @@ M-0の日本語検索・接続検証（2026-11-30本人指示）:
 - 日本語検索の実測結果: 20問すべてで正のPGroongaスコアを持つ候補を取得。キーワード単体の確認も20/20。BGE-M3＋RRF段階はtop1=16/20、top5=19/20。bge-reranker-base後はtop1=7/20、top5=20/20、MRR=0.62917で、囮混入/ID捏造/重複は0（検出時は試験中止）。top5の16/20条件だけは通過したが順位を劣化させ、逆の投資方針を1位にする例もあり、採用しない。多言語rerankerの成立性は未解決。結果の固定版は`script`配下の`result-cloudflare.json`を参照する。
 - 試験の補正: keywordの疎通確認ラベル1件だけ、本文にない「自動化」から実在する「実験 条件」へ修正。これは順位計算に使わないラベルで、20問・本文・正解ID・モデル・合格条件は変更していない。PGroongaスコアが0でも成功扱いしない検査を追加して候補SQLだけを再取得し、20問のモデル評価は1回実行した。速度比較は未実施。
 - 検証後も既存publicの6テーブル名/RLS状態と既存イベント一覧は一致。追加拡張の関数は専用拡張schemaとPGroongaの補助schemaに収まり、学習用テーブルの変更なし。追加INFOは閉鎖した試験表のRLS policyなしだけで、新規WARN/ERRORなし。新しい検索表と索引は固定試験時221,184 bytes。取り消しは専用teardownを使い外部依存時は中止する。
+- 接続準備: 本人の明示承認を受け、GitHubの本人アカウントに「Nebula 接続試験」（application 4068531）を作成済み。callbackは`https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback`に固定し、wildcardとDevice Flowは無効。秘密鍵の生成・入力は本人操作が必要。リポジトリ外の`%LOCALAPPDATA%/Nebula/cloud-probe.env`を空の貼付先として用意した。秘密値は返信・Gitへ載せない。Cloudflare側のMCP実装/配置とOAuth通し試験は未完了であり、登録完了だけで接続成功とはしない。
 
 ### 公式仕様で確認した無料枠と限界
 
