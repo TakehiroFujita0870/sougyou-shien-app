@@ -1,0 +1,5 @@
+# Use a separate development GitHub OAuth App; never paste production secrets here.
+GITHUB_CLIENT_ID=replace-me
+GITHUB_CLIENT_SECRET=replace-me
+GITHUB_CALLBACK_URL=http://localhost:8788/callback
+MCP_RESOURCE=http://localhost:8788/mcp
