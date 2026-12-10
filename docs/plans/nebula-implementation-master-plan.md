@@ -40,7 +40,30 @@ M-0の日本語検索・接続検証（2026-11-30本人指示）:
 - 日本語検索の実測結果: 20問すべてで正のPGroongaスコアを持つ候補を取得。キーワード単体の確認も20/20。BGE-M3＋RRF段階はtop1=16/20、top5=19/20。bge-reranker-base後はtop1=7/20、top5=20/20、MRR=0.62917で、囮混入/ID捏造/重複は0（検出時は試験中止）。top5条件は通過したが順位を劣化させ、逆の投資方針を1位にする例もあった。測定直後の採用見送りから、上記の本人承認による暫定採用へ変更する。測定結果自体は変更しない。固定版は`scripts/cloud/search-feasibility/result-cloudflare.json`を参照する。
 - 試験の補正: keywordの疎通確認ラベル1件だけ、本文にない「自動化」から実在する「実験 条件」へ修正。これは順位計算に使わないラベルで、20問・本文・正解ID・モデル・合格条件は変更していない。PGroongaスコアが0でも成功扱いしない検査を追加して候補SQLだけを再取得し、20問のモデル評価は1回実行した。速度比較は未実施。
 - 検証後も既存publicの6テーブル名/RLS状態と既存イベント一覧は一致。追加拡張の関数は専用拡張schemaとPGroongaの補助schemaに収まり、学習用テーブルの変更なし。追加INFOは閉鎖した試験表のRLS policyなしだけで、新規WARN/ERRORなし。新しい検索表と索引は固定試験時221,184 bytes。取り消しは専用teardownを使い外部依存時は中止する。
-- 接続準備: 本人の明示承認を受け、GitHubの本人アカウントに「Nebula 接続試験」（application 4068531）を作成済み。callbackは`https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback`に固定し、wildcardとDevice Flowは無効。秘密鍵の生成・入力は本人操作が必要。先に案内したAppData内ファイルは現物を確認できなかったため、作業worktreeのGit除外済み`.env`へ空の貼付先を用意し、実在とignoreを確認した。秘密値は返信・Gitへ載せない。Cloudflare側のMCP実装/配置とOAuth通し試験は未完了であり、登録完了だけで接続成功とはしない。
+- 接続準備: 本人承認済みのGitHub「Nebula 接続試験」（application 4068531）を使用する。callbackは`https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback`に固定し、wildcardとDevice Flowは無効。本人がGit除外済みworktreeの`.env`へ秘密鍵を入力し、非空とignoreを確認済み。秘密値は表示・返信・Gitへ載せない。OAuth通し試験は未完了であり、登録完了だけで接続成功とはしない。
+
+### M-0 本人限定のクラウド接続試験
+
+As a 本人利用者, I want PCに保存サービスを常駐させずChatGPTから記録する, so that PC停止中も記録を利用できる。
+Given: GitHubの本人IDで保護する専用接続と、既存学習アプリから権限を分離した架空データ領域。
+When: 実ChatGPTで試験用識別子を指定して保存し、別要求で読み戻す。
+Then: 固定した架空メモだけが保存・再取得され、再送で重複せず、未認証・別本人・任意本文・不正識別子を拒否する。既存アプリのデータ・Auth・通常Nebula接続を変更しない。
+
+設計: Cloudflare公式OAuth ProviderとGitHub認証を使い、数値本人IDをWorkerと専用Edge Functionの双方で検証する。GitHubのrepository/email権限は要求しない。Edge Functionは固定SQLだけを専用NOLOGIN権限へ切り替えた取引で実行し、専用schema内の`mcp-probe-`接頭辞と固定架空所有者にRLSを限定する。共用Supabase Authの有効化は既存学習アプリへの権限波及を避けるため採らない。OAuth秘密値はGit除外済みファイルからCLIの標準入力で設定し、出力・引数・Gitへ載せない。
+
+| ID | 成果物 | 完了判定 | 不確実性 |
+| --- | --- | --- | --- |
+| M-0a | 専用DB権限と架空メモ用Edge Function | 検査: 未認証/別本人/任意本文拒否、固定メモ保存・再送・読戻し、既存publicとanon/authenticated権限維持 | 類推可能 |
+| M-0b | 公式OAuth付きWorkerとsave_probe_record/read_probe_record | 検査: PKCE・発見・本人ID制限・秘密非露出・不正入力拒否、無料資源だけを追加 | 類推可能 |
+| M-0c | 実ChatGPTの接続と保存再読取 | 検査: 別の試験接続から呼出成功、DBの確定値一致、通常接続保持。API直呼出だけを実ChatGPT合格にしない | 未知 |
+
+対象外: 実データ移行、本番置換、PCサービス停止、外部AIへの実本文送信。M-0cは接続スパイクであり、認証やChatGPTの仕様差が判明した場合はその部分だけ計画へ戻す。
+
+M-0a実証: 専用Edge Function `nebula-mcp-probe`を配置済み。独立レビュー後、DBの専用権限で保存・再送・読戻し、別owner/別prefix拒否、削除不可、既存public/検索/関係表とData APIの権限拒否を取引内で確認し、検査書込はrollbackした。最初の権限検査でSupabaseの役割切替許可が不足したため、postgresに継承なしの明示切替だけを追加して再検査に合格。公開healthは200、未認証POSTは401。正規OAuth経由のEdge保存は未確認。試験専用では本人のGitHub tokenの発行元アプリまでは限定しない。本番移植前に内部認証を分離する。取り消しは専用接続を無効化してから`scripts/cloud/mcp-probe/teardown.sql`を実行し、記録は残す。既存権限・Auth・実データは変更しない。
+
+M-0b実証: `cloud/mcp-probe/`のWorkerを専用無料KVと上記URLへ配置済み。本人入力の鍵はCLI標準入力で設定し、値は出力していない。認証発見とhealthは200、未認証MCPは401。限定入力・本人拒否・出力制限の検査、型検査、依存監査、配置dry-runが成功。Sonnet独立レビューで同意画面のCSPがGitHubへの遷移を妨げる問題を検出し、修正後の再レビューで必須指摘なし。MCP tokenは1時間・更新なしの試験仕様で、本番の長期認証ではない。専用Edgeは公式CLIの公開production CAを固定して証明書検証し、同時実行も含め最大50件で新規保存を止める。
+
+M-0c再開先: [Nebula クラウド接続試験](https://chatgpt.com/plugins/plugins_6b1a3d36ca2881918be266c49b772bde)を本人用・PRIVATEで登録済み。実画面で名称と架空メモの試験ボタンを確認。本人がそのボタンからChatGPTで接続し、GitHubログインと公開プロフィールのみの許可を終えたら、`NEBULA-CLOUD-1`の保存・読戻し・再送を実施してDBの確定値と照合する。新しい利用者向けチャットはエージェントから作らない。プラグイン登録だけをOAuth成功や実ChatGPT通し合格と扱わない。通常NebulaとPCサービスは未切替のまま維持する。
 
 ### 公式仕様で確認した無料枠と限界
 
