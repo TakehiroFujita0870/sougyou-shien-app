@@ -15,11 +15,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            cloud/mcp-probe/package-lock.json
       - run: npm ci
       - run: npm run test
       - run: npm run test:a11y
       - run: npm run build
+      - name: Cloud MCP probe
+        run: |
+          npm ci --prefix cloud/mcp-probe
+          npm test --prefix cloud/mcp-probe
+          npm run type-check --prefix cloud/mcp-probe
+          node --test scripts/cloud/mcp-probe/*.test.mjs
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --all-groups
       - run: uv run pytest

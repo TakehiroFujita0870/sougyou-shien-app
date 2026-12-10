@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "nebula-mcp-spike",
+  "account_id": "185641b7a20193616176ac3379e97a62",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-10",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "MCP_RESOURCE": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/mcp",
+    "GITHUB_CALLBACK_URL": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "58a5eadb88564101b9d9807a4e1ca7e0"
+    }
+  ],
+  "dev": {
+    "port": 8788
+  },
+  "secrets": {
+    "required": ["GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"]
+  }
+}
