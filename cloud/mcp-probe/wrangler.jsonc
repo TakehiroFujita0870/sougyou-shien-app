@@ -4,7 +4,7 @@
   "account_id": "185641b7a20193616176ac3379e97a62",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-10",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
   "workers_dev": true,
   "preview_urls": false,
   "vars": {

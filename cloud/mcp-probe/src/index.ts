@@ -7,6 +7,7 @@ import OAuthProvider, {
 } from "@cloudflare/workers-oauth-provider";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
+import { safeAuthReason } from "./auth-diagnostics.mjs";
 import {
   callProbeBackend,
   isAllowedGithubUserId,
@@ -183,7 +184,9 @@ async function exchangeGithubCode(
   code: string,
   verifier: string,
 ): Promise<string> {
-  const response = await fetch(GITHUB_TOKEN_URL, {
+  if (typeof verifier !== 'string' || !verifier) throw new Error('exchange_missing_verifier');
+  let response: Response;
+  try { response = await fetch(GITHUB_TOKEN_URL, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -195,13 +198,18 @@ async function exchangeGithubCode(
     }),
     redirect: "error",
     signal: AbortSignal.timeout(8000),
-  });
-  if (!response.ok) throw new Error("GitHub token exchange failed.");
-  const payload: unknown = await response.json();
-  if (!payload || typeof payload !== "object") throw new Error("GitHub token exchange failed.");
+  }); } catch { throw new Error('exchange_transport_failure'); }
+  if (!response.ok) throw new Error(`exchange_http_${response.status}`);
+  let payload: unknown;
+  try { payload = await response.json(); } catch { throw new Error('exchange_invalid_json'); }
+  if (!payload || typeof payload !== "object") throw new Error("exchange_invalid_payload");
+  if (typeof (payload as Record<string, unknown>).error === "string") {
+    const reason = safeAuthReason(`exchange_${(payload as Record<string, unknown>).error}`);
+    throw new Error(reason === 'unexpected' ? 'exchange_provider_error' : reason);
+  }
   const accessToken = (payload as Record<string, unknown>).access_token;
   if (typeof accessToken !== "string" || accessToken.length === 0) {
-    throw new Error("GitHub token exchange failed.");
+    throw new Error("exchange_missing_token");
   }
   return accessToken;
 }
@@ -221,8 +229,10 @@ async function finishGithubLogin(request: Request, bindings: Env): Promise<Respo
     return new Response(null, { status: 302, headers: upstream.headers });
   }
 
+  let stage = "github_exchange";
   try {
     const accessToken = await exchangeGithubCode(request, bindings, code, upstream.data.verifier);
+    stage = "github_profile";
     const profile = await fetch(GITHUB_USER_URL, {
       headers: {
         Authorization: "Bearer " + accessToken,
@@ -246,6 +256,7 @@ async function finishGithubLogin(request: Request, bindings: Env): Promise<Respo
       return new Response(null, { status: 302, headers: upstream.headers });
     }
 
+    stage = "mcp_grant";
     const { redirectTo } = await oauth.completeAuthorization({
       request: upstream.request,
       userId: String(githubUserId),
@@ -256,8 +267,9 @@ async function finishGithubLogin(request: Request, bindings: Env): Promise<Respo
     upstream.headers.set("Location", redirectTo);
     upstream.headers.set("Cache-Control", "no-store");
     return new Response(null, { status: 302, headers: upstream.headers });
-  } catch {
-    return textResponse("GitHubへの接続を完了できませんでした。", 502, upstream.headers);
+  } catch (error) {
+    const reason = safeAuthReason(error instanceof Error ? error.message : undefined);
+    return textResponse(`接続を完了できませんでした。確認コード: ${stage}/${reason}`, 502, upstream.headers);
   }
 }
 
