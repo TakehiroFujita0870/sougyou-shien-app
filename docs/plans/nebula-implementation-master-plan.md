@@ -63,7 +63,9 @@ M-0a実証: 専用Edge Function `nebula-mcp-probe`を配置済み。独立レビ
 
 M-0b実証: `cloud/mcp-probe/`のWorkerを専用無料KVと上記URLへ配置済み。本人入力の鍵はCLI標準入力で設定し、値は出力していない。認証発見とhealthは200、未認証MCPは401。限定入力・本人拒否・出力制限の検査、型検査、依存監査、配置dry-runが成功。Sonnet独立レビューで同意画面のCSPがGitHubへの遷移を妨げる問題を検出し、修正後の再レビューで必須指摘なし。MCP tokenは1時間・更新なしの試験仕様で、本番の長期認証ではない。専用Edgeは公式CLIの公開production CAを固定して証明書検証し、同時実行も含め最大50件で新規保存を止める。
 
-M-0c再開先: [Nebula クラウド接続試験](https://chatgpt.com/plugins/plugins_6b1a3d36ca2881918be266c49b772bde)を本人用・PRIVATEで登録済み。実画面で名称と架空メモの試験ボタンを確認。本人がそのボタンからChatGPTで接続し、GitHubログインと公開プロフィールのみの許可を終えたら、`NEBULA-CLOUD-1`の保存・読戻し・再送を実施してDBの確定値と照合する。新しい利用者向けチャットはエージェントから作らない。プラグイン登録だけをOAuth成功や実ChatGPT通し合格と扱わない。通常NebulaとPCサービスは未切替のまま維持する。
+M-0c再開先: [Nebula クラウド接続（架空メモ）](https://chatgpt.com/plugins/plugin_asdk_app_6b1a4c9cb4e08191a9adaeb3ea7dfb00)。ChatGPTの「追加 → カスタムMCPサーバーを追加」で登録し、DCR・認証先・リソースの検出成功と、実ChatGPTからWorkerの本人認証画面への遷移を確認済み。本人がGitHubログインと公開プロフィールのみの許可を終えたら、`NEBULA-CLOUD-1`の保存・読戻し・再送を実施してDBの確定値と照合する。新しい利用者向けチャットはエージェントから作らない。通常NebulaとPCサービスは未切替。
+
+接続導線の訂正: 先に作ったportable package `plugins_6b1a3d36ca2881918be266c49b772bde`は実一覧で「デスクトップのみ」と表示され、案内ボタンはPCアプリを開く導線だった。ChatGPT用の接続として未登録で、通常保存試験も未実施だった。これはクラウド保存先の停止とは区別する。以後、この試験では上記のApp接続を使い、本人へ操作を渡す前に実際のOAuth画面まで遷移することを確認する。登録成功や試験ボタン表示だけを接続成功と扱わない。旧portable packageは通し試験後の片付け対象とし、今回の修正で他の接続を削除しない。
 
 ### 公式仕様で確認した無料枠と限界
 

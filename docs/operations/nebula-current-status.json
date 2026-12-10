@@ -1,12 +1,12 @@
 {
-  "updated_at": "2026-12-10T05:50:31Z",
+  "updated_at": "2026-12-10T06:56:25Z",
   "baseline_main": "08972620a68c",
   "items": [
     {
       "id": "cloud_connection_probe", "title": "本人限定のクラウド保存接続試験", "scope": "cloud-synthetic-auth-mcp-probe",
       "implementation": "implemented", "verification": "partial", "delivery": "working_tree", "runtime": "active", "next_action": "verify",
-      "note": "架空メモ専用Edge・DB権限・OAuth WorkerとPRIVATE試験プラグインを追加。通常Nebula・既存学習データ・Authは保持。実OAuth経由の保存と実ChatGPT再読取は未確認で、本番移行完了ではない。",
-      "evidence": [{"recorded_at": "2026-12-10T05:50:31Z", "scope": "cloud-synthetic-auth-mcp-probe", "result": "partial", "reference": "scripts/cloud/mcp-probeの認証/入力/エラー検査、実Supabase専用roleの保存・再送・読戻し/隔離/削除拒否、teardown取引rollback後の権限復帰を確認。Worker5検査・型・audit・配置と独立レビュー後の修正確認に合格。health/認証発見200・未認証MCP401。plugin plugins_6b1a3d36ca2881918be266c49b772bdeの実画面を確認。実OAuthは本人操作後に確認する。"}]
+      "note": "架空メモ専用Edge・DB権限・OAuth Workerを配置。先のportable pluginはデスクトップ専用だったため、ChatGPT用App plugin_asdk_app_6b1a4c9cb4e08191a9adaeb3ea7dfb00を登録し直し、実OAuth画面へ到達。本人認証と実保存・読戻しは未確認。通常Nebula・既存学習データ・Authは保持。",
+      "evidence": [{"recorded_at": "2026-12-10T05:50:31Z", "scope": "cloud-synthetic-auth-mcp-probe", "result": "partial", "reference": "scripts/cloud/mcp-probeの認証/入力/エラー検査、実Supabase専用roleの保存・再送・読戻し/隔離/削除拒否、teardown取引rollback後の権限復帰を確認。Worker5検査・型・audit・配置と独立レビュー後の修正確認に合格。health/認証発見200・未認証MCP401。plugin plugins_6b1a3d36ca2881918be266c49b772bdeの実画面を確認。実OAuthは本人操作後に確認する。"}, {"recorded_at": "2026-12-10T06:56:25Z", "scope": "cloud-synthetic-auth-mcp-probe", "result": "partial", "reference": "接続失敗の導線を調査。旧packageは実一覧でデスクトップのみ、案内ボタンはPCアプリ起動。ChatGPTのカスタムMCP追加から上記Appを登録し、DCR/認証先/リソースの検出とWorker本人認証画面への実遷移を確認。health200、確定した試験メモ0件。本人認証後の通し試験は未実施。"}]
     },
     {
       "id": "graph_admin", "title": "本人用の全件監査と根拠付き整理", "scope": "owner-shareable-current-graph-admin",
