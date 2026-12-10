@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "nebula-cloud-probe",
+  "version": "0.1.0",
+  "description": "本人限定のNebulaクラウド接続試験。固定した架空メモだけを保存・読み取りします。",
+  "author": { "name": "Takehiro Fujita" },
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Nebula クラウド接続試験",
+        "shortDescription": "架空メモのクラウド保存・読み取り試験",
+        "longDescription": "GitHub本人認証で保護した接続試験です。指定した識別子の固定架空メモだけを読み書きでき、普段のNebulaや実データにはアクセスしません。",
+        "developerName": "Takehiro Fujita",
+        "logo": "assets/nebula-icon.svg",
+        "composerIcon": "assets/nebula-icon.svg",
+        "category": "Productivity",
+        "defaultPrompt": "識別子NEBULA-CLOUD-1で架空メモを保存し、同じ識別子で読み戻してください。"
+      }
+    }
+  }
+}

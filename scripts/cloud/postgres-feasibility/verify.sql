@@ -12,8 +12,8 @@ begin
     where owner_id=owner_a and node_id='idea' and revision=1;
   if body is null or position('[架空出典](https://example.com/nebula-feasibility)' in body)=0
      or position('```mermaid' in body)=0 then raise exception 'persistence failed'; end if;
-  if (select count(*) from nebula_feasibility.receipts)<>7
-     or (select count(*) from nebula_feasibility.versions)<>7 then
+  if (select count(*) from nebula_feasibility.receipts where owner_id in (owner_a,owner_b))<>7
+     or (select count(*) from nebula_feasibility.versions where owner_id in (owner_a,owner_b))<>7 then
     raise exception 'retry duplicated data'; end if;
   begin
     perform nebula_feasibility.write_node(owner_a,'idea','Idea','wrong',true,0,'stale');

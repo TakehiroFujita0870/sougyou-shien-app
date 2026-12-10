@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "nebula-cloud-probe": {
+      "type": "streamable-http",
+      "url": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/mcp"
+    }
+  }
+}
