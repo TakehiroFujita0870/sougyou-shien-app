@@ -1,0 +1,15 @@
+[project]
+name = "nebula-python-domain-spike"
+version = "0.1.0"
+description = "Private Python Worker import and contract spike"
+requires-python = ">=3.13"
+dependencies = ["nebula-domain-source", "pg8000>=1.31,<2", "workers-runtime-sdk"]
+
+[dependency-groups]
+dev = ["workers-py==1.17.10"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+nebula-domain-source = { path = "domain-package", editable = false }
