@@ -8,8 +8,10 @@ through Hyperdrive using the existing projections; `/health` runs `SELECT 1`.
 The read routes never mutate records. Owner-bound Asset editing and archive /
 restore use the separate `HYPERDRIVE_WRITE` binding and existing domain command
 engine in one READ COMMITTED transaction. The private MCP catalog advertises
-only implemented tools (`capture_asset` initially); unsupported commands stay
-unavailable. No route has a public deployment URL. The gateway must authenticate
+only implemented tools (`fetch`, `fetch_idea_brief`, `capture_asset`,
+`capture_idea`, `capture_source`); search and report writes are not advertised
+until their ports are ready. General MCP input is bounded to 1 MiB; Asset UI
+input remains 32 KiB. No route has a public deployment URL. The gateway must authenticate
 the owner and apply its browser CSRF check before forwarding writes.
 
 From this directory, use the pinned Cloudflare CLI:

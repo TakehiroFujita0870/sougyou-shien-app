@@ -55,6 +55,17 @@ entry = _entry_module()
 
 
 class EntrypointRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_domain_mcp_dispatch_precedes_asset_only_catalog_fallback(self):
+        worker = entry.Default(env=object())
+        response = RouteResponse({"read": [{"name": "fetch"}], "write": [{"name": "capture_idea"}]})
+        with patch.object(entry, "route_mcp_request", AsyncMock(return_value=response)) as mcp, patch.object(
+            entry, "route_asset_request", AsyncMock(),
+        ) as asset:
+            result = await worker.fetch(FakeRequest("GET", "/v1/founder-graph/mcp/tools"))
+        self.assertEqual((result.status, result.body), (200, response.body))
+        self.assertIsInstance(mcp.await_args.args[0], FakeWorkersRequest)
+        asset.assert_not_awaited()
+
     async def test_write_route_dispatches_before_get_only_guard(self):
         worker = entry.Default(env=object())
         response = RouteResponse({"id": "asset-synthetic", "revision": 2, "replayed": False})
