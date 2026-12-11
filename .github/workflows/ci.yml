@@ -44,6 +44,8 @@ jobs:
         run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-asset-write.py
       - name: PostgreSQL capture transactions
         run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-capture-write.py
+      - name: PostgreSQL Brief transactions
+        run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-brief-write.py
       - name: Private Python Worker lock
         run: uv lock --check --project cloud/python-domain-spike
       - name: Private Python Worker routes
