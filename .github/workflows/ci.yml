@@ -31,6 +31,7 @@ jobs:
           npm test --prefix cloud/mcp-probe
           npm run type-check --prefix cloud/mcp-probe
           node --test scripts/cloud/mcp-probe/*.test.mjs
+          node --test scripts/cloud/migration-vault.test.mjs
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --all-groups
       - run: uv run pytest
