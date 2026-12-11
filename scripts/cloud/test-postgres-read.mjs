@@ -5,8 +5,9 @@ import { setTimeout } from 'node:timers/promises';
 const docker = process.env.NEBULA_DOCKER_CLI || 'docker';
 const container = 'nebula-postgres-read-' + process.pid;
 const source = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_read.py', import.meta.url), 'utf8');
-const wanted = new Set(['_HOME', '_BRIEFS', '_GRAPH_NODES', '_GRAPH_EDGES', '_CITATIONS', '_FACET_NODES', '_ACTIVE_EVIDENCE']);
-const queries = new Map([...source.matchAll(/^(_[A-Z_]+)\s*=\s*"""([\s\S]*?)"""/gm)]
+const statusSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_status.py', import.meta.url), 'utf8');
+const wanted = new Set(['_HOME', '_BRIEFS', '_GRAPH_NODES', '_GRAPH_EDGES', '_CITATIONS', '_FACET_NODES', '_ACTIVE_EVIDENCE', 'OVERVIEW_SQL', 'JOB_COUNTS_SQL']);
+const queries = new Map([...(source + '\n' + statusSource).matchAll(/^([_A-Z]+)\s*=\s*"""([\s\S]*?)"""/gm)]
   .map(([, name, sql]) => [name, sql]));
 let started = false;
 let currentQuery = 'setup';
@@ -37,6 +38,8 @@ try {
   sql('CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;');
   sql(readFileSync(new URL('./graph-store.sql', import.meta.url), 'utf8'));
   sql(readFileSync(new URL('./graph-reader.sql', import.meta.url), 'utf8'));
+  sql(readFileSync(new URL('./graph-runtime.sql', import.meta.url), 'utf8'));
+  sql(readFileSync(new URL('./graph-runtime.test.sql', import.meta.url), 'utf8'));
   const values = {
     owner_id: "'owner-mvp'",
     node_types: 'ARRAY[]::text[]',

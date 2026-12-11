@@ -14,72 +14,72 @@ from .source_citations import citation_metadata
 
 _HOME = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'node_type' node_type,
  p->>'status' status,p->>'payload_json' payload_json
- FROM nebula_graph.nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
+ FROM nebula_graph.read_nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
  WHERE p->>'owner_id'=%(owner_id)s AND p->>'node_type'=ANY(%(node_types)s) ORDER BY id"""
 _BRIEFS = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'idea_lineage_root_id' root_id,
  (p->>'revision')::integer revision,p->>'supersedes_id' supersedes_id,p->>'payload_json' payload_json
- FROM nebula_graph.nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
+ FROM nebula_graph.read_nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
  WHERE p->>'owner_id'=%(owner_id)s AND (n.record->'labels') ? 'IdeaBriefVersion'
  ORDER BY root_id,revision DESC LIMIT 501"""
 _GRAPH_NODES = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'node_type' node_type,
  p->>'status' status,p->>'payload_json' payload_json,
- (EXISTS(SELECT 1 FROM nebula_graph.relationships r JOIN nebula_graph.nodes s ON s.element_id=r.source_element_id
+ (EXISTS(SELECT 1 FROM nebula_graph.read_relationships r JOIN nebula_graph.read_nodes s ON s.element_id=r.source_element_id
    WHERE r.target_element_id=n.element_id AND r.record->>'type'='SUPERSEDES'
    AND s.record->'properties'->>'owner_id'=%(owner_id)s
    AND s.record->'properties'->>'node_type'='relation_assertion')
   OR (p->>'node_type'=ANY(ARRAY['idea','asset','person']) AND EXISTS(
-   SELECT 1 FROM nebula_graph.nodes s WHERE s.record->'properties'->>'owner_id'=%(owner_id)s
+   SELECT 1 FROM nebula_graph.read_nodes s WHERE s.record->'properties'->>'owner_id'=%(owner_id)s
     AND s.record->'properties'->>'supersedes_id'=p->>'id'))) has_successor
- FROM nebula_graph.nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
+ FROM nebula_graph.read_nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
  WHERE p->>'owner_id'=%(owner_id)s AND p->>'node_type' IS NOT NULL
  ORDER BY CASE WHEN p->>'node_type'=ANY(%(visible_kinds)s) THEN 0 ELSE 1 END,p->>'id' LIMIT 2501"""
 _GRAPH_EDGES = """SELECT a.record->'properties'->>'id' source,b.record->'properties'->>'id' target,
  r.record->>'type' relation,r.record->'properties'->>'owner_id' relation_owner
- FROM nebula_graph.relationships r JOIN nebula_graph.nodes a ON a.element_id=r.source_element_id
- JOIN nebula_graph.nodes b ON b.element_id=r.target_element_id
+ FROM nebula_graph.read_relationships r JOIN nebula_graph.read_nodes a ON a.element_id=r.source_element_id
+ JOIN nebula_graph.read_nodes b ON b.element_id=r.target_element_id
  WHERE a.record->'properties'->>'owner_id'=%(owner_id)s AND b.record->'properties'->>'owner_id'=%(owner_id)s
  AND a.record->'properties'->>'id'=ANY(%(ids)s) AND b.record->'properties'->>'id'=ANY(%(ids)s)
  ORDER BY source,target,relation LIMIT 1001"""
-_CITATIONS = """WITH e AS (SELECT element_id,record->'properties' p FROM nebula_graph.nodes
+_CITATIONS = """WITH e AS (SELECT element_id,record->'properties' p FROM nebula_graph.read_nodes
  WHERE (record->'labels') ? 'Evidence' AND record->'properties'->>'owner_id'=%(owner_id)s
  AND record->'properties'->>'id'=ANY(%(evidence_ids)s))
  SELECT e.p->>'id' evidence_id,e.p->>'owner_id' evidence_owner_id,e.p->>'status' evidence_status,
  e.p->>'egress_policy' evidence_egress_policy,e.p->>'payload_json' evidence_payload_json,
- (SELECT count(*) FROM nebula_graph.relationships ef WHERE ef.source_element_id=e.element_id
+ (SELECT count(*) FROM nebula_graph.read_relationships ef WHERE ef.source_element_id=e.element_id
   AND ef.record->>'type'='EVIDENCE_FROM') evidence_edge_count,
- (SELECT count(*) FROM nebula_graph.relationships ef JOIN nebula_graph.relationships hc
-  ON hc.target_element_id=ef.target_element_id JOIN nebula_graph.nodes rv
+ (SELECT count(*) FROM nebula_graph.read_relationships ef JOIN nebula_graph.read_relationships hc
+  ON hc.target_element_id=ef.target_element_id JOIN nebula_graph.read_nodes rv
   ON rv.element_id=hc.source_element_id AND (rv.record->'labels') ? 'SourceRevision'
   WHERE ef.source_element_id=e.element_id
   AND ef.record->>'type'='EVIDENCE_FROM' AND hc.record->>'type'='HAS_CHUNK') revision_edge_count,
- (SELECT count(*) FROM nebula_graph.relationships ef JOIN nebula_graph.relationships hc
-  ON hc.target_element_id=ef.target_element_id JOIN nebula_graph.nodes rv ON rv.element_id=hc.source_element_id
-  JOIN nebula_graph.nodes so ON so.record->'properties'->>'id'=rv.record->'properties'->>'source_id'
+ (SELECT count(*) FROM nebula_graph.read_relationships ef JOIN nebula_graph.read_relationships hc
+  ON hc.target_element_id=ef.target_element_id JOIN nebula_graph.read_nodes rv ON rv.element_id=hc.source_element_id
+  JOIN nebula_graph.read_nodes so ON so.record->'properties'->>'id'=rv.record->'properties'->>'source_id'
    AND so.record->'properties'->>'owner_id'=%(owner_id)s AND (so.record->'labels') ? 'Source'
-  JOIN nebula_graph.relationships sh ON sh.source_element_id=so.element_id AND sh.target_element_id=rv.element_id
+  JOIN nebula_graph.read_relationships sh ON sh.source_element_id=so.element_id AND sh.target_element_id=rv.element_id
    AND sh.record->>'type'='HAS_SOURCE_REVISION'
   WHERE ef.source_element_id=e.element_id AND ef.record->>'type'='EVIDENCE_FROM'
    AND hc.record->>'type'='HAS_CHUNK' AND (rv.record->'labels') ? 'SourceRevision') source_history_edge_count,
- (SELECT count(*) FROM nebula_graph.relationships ef JOIN nebula_graph.relationships hc
-  ON hc.target_element_id=ef.target_element_id JOIN nebula_graph.nodes rv ON rv.element_id=hc.source_element_id
-  JOIN nebula_graph.nodes so ON so.record->'properties'->>'id'=rv.record->'properties'->>'source_id'
+ (SELECT count(*) FROM nebula_graph.read_relationships ef JOIN nebula_graph.read_relationships hc
+  ON hc.target_element_id=ef.target_element_id JOIN nebula_graph.read_nodes rv ON rv.element_id=hc.source_element_id
+  JOIN nebula_graph.read_nodes so ON so.record->'properties'->>'id'=rv.record->'properties'->>'source_id'
    AND so.record->'properties'->>'owner_id'=%(owner_id)s AND (so.record->'labels') ? 'Source'
-  JOIN nebula_graph.relationships sc ON sc.source_element_id=so.element_id AND sc.target_element_id=rv.element_id
+  JOIN nebula_graph.read_relationships sc ON sc.source_element_id=so.element_id AND sc.target_element_id=rv.element_id
    AND sc.record->>'type'='CURRENT_SOURCE_REVISION'
   WHERE ef.source_element_id=e.element_id AND ef.record->>'type'='EVIDENCE_FROM'
    AND hc.record->>'type'='HAS_CHUNK' AND (rv.record->'labels') ? 'SourceRevision') source_current_edge_count,
- (SELECT count(*) FROM nebula_graph.relationships sc JOIN nebula_graph.nodes so ON so.element_id=sc.source_element_id
+ (SELECT count(*) FROM nebula_graph.read_relationships sc JOIN nebula_graph.read_nodes so ON so.element_id=sc.source_element_id
   WHERE sc.record->>'type'='CURRENT_SOURCE_REVISION' AND so.record->'properties'->>'owner_id'=%(owner_id)s
    AND (so.record->'labels') ? 'Source'
    AND so.record->'properties'->>'id' IN (SELECT DISTINCT rv.record->'properties'->>'source_id'
-    FROM nebula_graph.relationships ef JOIN nebula_graph.relationships hc ON hc.target_element_id=ef.target_element_id
-    JOIN nebula_graph.nodes rv ON rv.element_id=hc.source_element_id
+    FROM nebula_graph.read_relationships ef JOIN nebula_graph.read_relationships hc ON hc.target_element_id=ef.target_element_id
+    JOIN nebula_graph.read_nodes rv ON rv.element_id=hc.source_element_id
     WHERE ef.source_element_id=e.element_id AND ef.record->>'type'='EVIDENCE_FROM'
      AND hc.record->>'type'='HAS_CHUNK' AND (rv.record->'labels') ? 'SourceRevision')) source_current_edge_total,
  cl.record->'properties'->>'id' claim_id,cl.record->'properties'->>'owner_id' claim_owner_id,
  cl.record->'properties'->>'status' claim_status,cl.record->'properties'->>'payload_json' claim_payload_json,
  COALESCE(x.lineages,'[]'::jsonb) lineages FROM e
- LEFT JOIN nebula_graph.nodes cl ON cl.record->'properties'->>'id'=e.p->>'claim_id'
+ LEFT JOIN nebula_graph.read_nodes cl ON cl.record->'properties'->>'id'=e.p->>'claim_id'
   AND cl.record->'properties'->>'owner_id'=%(owner_id)s AND (cl.record->'labels') ? 'Claim'
  LEFT JOIN LATERAL(SELECT jsonb_agg(DISTINCT jsonb_build_object(
   'chunk_id',cp->>'id','chunk_labels',c.record->'labels','chunk_owner_id',cp->>'owner_id',
@@ -87,33 +87,33 @@ _CITATIONS = """WITH e AS (SELECT element_id,record->'properties' p FROM nebula_
   'chunk_payload_json',cp->>'payload_json','revision_id',rp->>'id','revision_owner_id',rp->>'owner_id',
   'revision_status',rp->>'status','revision_payload_json',rp->>'payload_json',
   'source_id',sp->>'id','source_owner_id',sp->>'owner_id','source_status',sp->>'status',
-  'source_payload_json',sp->>'payload_json')) lineages FROM nebula_graph.relationships ef
- JOIN nebula_graph.nodes c ON c.element_id=ef.target_element_id
+  'source_payload_json',sp->>'payload_json')) lineages FROM nebula_graph.read_relationships ef
+ JOIN nebula_graph.read_nodes c ON c.element_id=ef.target_element_id
  CROSS JOIN LATERAL(SELECT c.record->'properties' cp)cx
- JOIN nebula_graph.relationships hc ON hc.target_element_id=c.element_id AND hc.record->>'type'='HAS_CHUNK'
- JOIN nebula_graph.nodes rv ON rv.element_id=hc.source_element_id AND (rv.record->'labels') ? 'SourceRevision'
+ JOIN nebula_graph.read_relationships hc ON hc.target_element_id=c.element_id AND hc.record->>'type'='HAS_CHUNK'
+ JOIN nebula_graph.read_nodes rv ON rv.element_id=hc.source_element_id AND (rv.record->'labels') ? 'SourceRevision'
  CROSS JOIN LATERAL(SELECT rv.record->'properties' rp)rx
- JOIN nebula_graph.nodes so ON so.record->'properties'->>'id'=rp->>'source_id'
+ JOIN nebula_graph.read_nodes so ON so.record->'properties'->>'id'=rp->>'source_id'
   AND so.record->'properties'->>'owner_id'=%(owner_id)s AND (so.record->'labels') ? 'Source'
  CROSS JOIN LATERAL(SELECT so.record->'properties' sp)sx
- JOIN nebula_graph.relationships sh ON sh.source_element_id=so.element_id AND sh.target_element_id=rv.element_id
+ JOIN nebula_graph.read_relationships sh ON sh.source_element_id=so.element_id AND sh.target_element_id=rv.element_id
   AND sh.record->>'type'='HAS_SOURCE_REVISION'
  WHERE ef.source_element_id=e.element_id AND ef.record->>'type'='EVIDENCE_FROM')x ON true"""
 _FACET_NODES = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'node_type' node_type,
  (p->>'revision')::integer revision,p->>'status' status,p->>'egress_policy' egress_policy,
  p->>'payload_json' payload_json,
  (p->>'node_type'=ANY(ARRAY['idea','asset']) AND EXISTS(
-   SELECT 1 FROM nebula_graph.nodes s WHERE s.record->'properties'->>'owner_id'=%(owner_id)s
+   SELECT 1 FROM nebula_graph.read_nodes s WHERE s.record->'properties'->>'owner_id'=%(owner_id)s
     AND s.record->'properties'->>'supersedes_id'=p->>'id'))
-  OR EXISTS(SELECT 1 FROM nebula_graph.relationships r JOIN nebula_graph.nodes s ON s.element_id=r.source_element_id
+  OR EXISTS(SELECT 1 FROM nebula_graph.read_relationships r JOIN nebula_graph.read_nodes s ON s.element_id=r.source_element_id
    WHERE r.target_element_id=n.element_id AND r.record->>'type'='SUPERSEDES'
     AND s.record->'properties'->>'owner_id'=%(owner_id)s
     AND s.record->'properties'->>'node_type'='relation_assertion') has_successor
- FROM nebula_graph.nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
+ FROM nebula_graph.read_nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
  WHERE p->>'owner_id'=%(owner_id)s
  AND p->>'node_type'=ANY(ARRAY['facet','idea','asset','relation_assertion'])
  AND (p->>'node_type'=ANY(ARRAY['idea','asset']) OR p->>'status' <> ALL(%(non_current)s)) ORDER BY id"""
-_ACTIVE_EVIDENCE = """SELECT record->'properties'->>'id' id FROM nebula_graph.nodes
+_ACTIVE_EVIDENCE = """SELECT record->'properties'->>'id' id FROM nebula_graph.read_nodes
  WHERE record->'properties'->>'owner_id'=%(owner_id)s AND record->'properties'->>'node_type'='evidence'
  AND record->'properties'->>'status' <> ALL(%(non_current)s)
  AND record->'properties'->>'egress_policy'='shareable'
