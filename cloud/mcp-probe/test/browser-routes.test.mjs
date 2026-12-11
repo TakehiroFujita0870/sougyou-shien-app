@@ -21,11 +21,11 @@ function fakeKv() {
   };
 }
 
-function request(path, { method = "GET", headers = {} } = {}) {
-  return new Request(`${ORIGIN}${path}`, { method, headers: { host: "nebula.example.test", ...headers } });
+function request(path, { method = "GET", headers = {}, body } = {}) {
+  return new Request(`${ORIGIN}${path}`, { method, headers: { host: "nebula.example.test", ...headers }, body });
 }
 
-function makeRoutes() {
+function makeRoutes(writeResponse) {
   const kv = fakeKv();
   const clients = new Map();
   const created = [];
@@ -53,6 +53,7 @@ function makeRoutes() {
     BROWSER_APP_ORIGIN: ORIGIN,
     DOMAIN_API: { async fetch(req) {
       calls.push({ url: new URL(req.url), headers: [...req.headers] });
+      if (req.method !== "GET" && writeResponse) return writeResponse(req);
       const payload = projections[new URL(req.url).pathname];
       return payload ? Response.json(payload) : new Response(null, { status: 404 });
     } },
@@ -188,6 +189,50 @@ test("read-only cloud API returns safe 501 for unsupported operations", async ()
   const write = await routes.fetch(request("/api/ideas/idea-1", { method: "PUT", headers: { cookie } }));
   assert.equal(write.status, 403);
   assert.equal(calls.length, 0);
+});
+
+test("asset writes require session and CSRF and forward only fixed owner metadata", async () => {
+  let forwarded;
+  const { routes, kv, calls } = makeRoutes(async (req) => {
+    forwarded = req;
+    assert.equal(await req.text(), '{"name":"synthetic"}');
+    return Response.json({ id: "asset-1", revision: 2, replayed: false, private: "not-forwarded" });
+  });
+  const cookie = await addSession(kv);
+  const session = await createBrowserAuth({ kv, expectedOrigin: ORIGIN, now: () => NOW }).getSession(request("/", { headers: { cookie } }));
+  const headers = { cookie, origin: ORIGIN, "x-csrf-token": session.csrfToken, "content-type": "application/json", authorization: "do-not-forward", "x-local-owner-id": "other" };
+  const body = '{"name":"synthetic"}';
+  assert.equal((await routes.fetch(request("/api/assets/asset-1", { method: "PUT", headers: { "content-type": "application/json" }, body }))).status, 401);
+  assert.equal((await routes.fetch(request("/api/assets/asset-1", { method: "PUT", headers: { cookie, "content-type": "application/json" }, body }))).status, 403);
+  assert.equal(calls.length, 0);
+  const response = await routes.fetch(request("/api/assets/asset-1", { method: "PUT", headers, body }));
+  assert.deepEqual(await response.json(), { id: "asset-1", revision: 2, replayed: false });
+  assert.equal(forwarded.url, "https://nebula-domain-api/assets/asset-1");
+  assert.equal(forwarded.headers.get("x-local-owner-id"), "owner-mvp");
+  assert.equal(forwarded.headers.has("cookie"), false);
+  assert.equal(forwarded.headers.has("authorization"), false);
+  assert.equal(forwarded.headers.has("x-csrf-token"), false);
+  for (const action of ["archive", "restore"]) {
+    assert.equal((await routes.fetch(request(`/api/records/asset/asset-1/${action}`, { method: "POST", headers, body }))).status, 200);
+    assert.equal(new URL(forwarded.url).pathname, `/records/asset/asset-1/${action}`);
+  }
+  assert.equal((await routes.fetch(request("/api/assets/asset-1", { headers: { cookie } }))).status, 405);
+  assert.equal((await routes.fetch(request("/api/records/asset/asset-1/erase", { method: "POST", headers, body }))).status, 501);
+});
+
+test("asset write body limits and errors never expose domain details", async () => {
+  for (const status of [400, 403, 404, 409, 503, 500]) {
+    const { routes, kv, calls } = makeRoutes(async () => Response.json({ detail: "private-error" }, { status }));
+    const cookie = await addSession(kv);
+    const session = await createBrowserAuth({ kv, expectedOrigin: ORIGIN, now: () => NOW }).getSession(request("/", { headers: { cookie } }));
+    const headers = { cookie, origin: ORIGIN, "x-csrf-token": session.csrfToken, "content-type": "application/json" };
+    assert.equal((await routes.fetch(request("/api/assets/asset-1", { method: "PUT", headers, body: "x".repeat(32769) }))).status, 400);
+    assert.equal(calls.length, 0);
+    const response = await routes.fetch(request("/api/assets/asset-1", { method: "PUT", headers, body: "{}" }));
+    assert.equal(response.status, status === 500 ? 503 : status);
+    assert.doesNotMatch(await response.text(), /private-error/);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+  }
 });
 
 test("logout requires the same-origin CSRF check and never redirects", async () => {

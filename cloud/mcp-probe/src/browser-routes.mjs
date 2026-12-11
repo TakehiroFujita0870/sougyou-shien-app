@@ -139,6 +139,47 @@ export function createBrowserRoutes(env, { now = Date.now, cryptoImpl = globalTh
     try { return await response.json(); } catch { throw new BrowserAuthError("domain_api_unavailable", 503); }
   }
 
+  async function writeAsset(request, path) {
+    if (request.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() !== "application/json") {
+      return json({ code: "invalid_request" }, 400);
+    }
+    const reader = request.body?.getReader();
+    if (!reader) return json({ code: "invalid_request" }, 400);
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 32 * 1024) {
+        await reader.cancel().catch(() => {});
+        return json({ code: "invalid_request" }, 400);
+      }
+      chunks.push(value);
+    }
+    const body = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+    let response;
+    try {
+      response = await env.DOMAIN_API.fetch(new Request(`https://nebula-domain-api${path}`, {
+        method: request.method,
+        headers: { "content-type": "application/json", accept: "application/json", "x-local-owner-id": "owner-mvp" },
+        body,
+      }));
+    } catch { throw new BrowserAuthError("domain_api_unavailable", 503); }
+    let result;
+    try { result = await response.json(); } catch { throw new BrowserAuthError("domain_api_unavailable", 503); }
+    if (!response.ok) {
+      const codes = new Map([[400, "invalid_request"], [403, "forbidden"], [404, "not_found"], [409, "conflict"], [503, "unavailable"]]);
+      return json({ code: codes.get(response.status) ?? "unavailable" }, codes.has(response.status) ? response.status : 503);
+    }
+    if (typeof result?.id !== "string" || !Number.isSafeInteger(result.revision) || result.revision < 1 || typeof result.replayed !== "boolean") {
+      throw new BrowserAuthError("domain_api_unavailable", 503);
+    }
+    return json({ id: result.id, revision: result.revision, replayed: result.replayed });
+  }
+
   async function api(request) {
     const session = await auth.getSession(request);
     if (!session) return json({ code: "unauthorized" }, 401);
@@ -162,6 +203,12 @@ export function createBrowserRoutes(env, { now = Date.now, cryptoImpl = globalTh
       return json(await readDomain(path.slice("/api".length)));
     }
     if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method.toUpperCase())) auth.assertMutation(request, session);
+    const editAsset = /^\/api\/assets\/[^/]+$/.test(path);
+    const lifecycleAsset = /^\/api\/records\/asset\/[^/]+\/(?:archive|restore)$/.test(path);
+    if (editAsset || lifecycleAsset) {
+      if (request.method !== (editAsset ? "PUT" : "POST")) return json({ code: "method_not_allowed" }, 405);
+      return await writeAsset(request, path.slice("/api".length));
+    }
     return json({ code: "not_implemented" }, 501);
   }
 
