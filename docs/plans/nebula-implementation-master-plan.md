@@ -42,6 +42,8 @@ ADR補足: 全量の原文を保持する物理対応表を先に作り、typed 
 
 M-1bの保存境界: Idea/Asset/Briefの後継IDは追加専用のruntime記録へ保存し、受領記録と監査を同じ取引で確定する。Source/ResearchCampaignは既存契約で同じIDの集約版が進むため、同じelement IDを保つ追加専用snapshotと現行版の読取overlayが別途必要。整理Jobもlease/state遷移を伴う専用の原子的処理を移植する。immutable node用の一意制約だけを全書込の完成と扱わない。書込はREAD COMMITTEDで所有者のDB取引lockを先に取り、改訂・元区画を含むID衝突・再送を検査する。読取は単一のread-only REPEATABLE READを使い分ける。
 
+集約版のDDLは`graph-aggregate.sql`、識別子と連番のDB制約は`graph-runtime-integrity.sql`。元の取込を完了・閉鎖してからruntime書込を始め、取込領域とruntime要素IDの名前空間を分離する。原文を上書きせず、集約版の連番は所有者の取引lockとDB triggerで次の版だけを許可する。接続と待機状態はWorkerの要求ごとに保持し、要求をまたぐ共有Futureや接続で直列化しない。
+
 M-1aの実行入口は`scripts/cloud/graph-store.sql`と`graph-import.mjs`。`prepare`が生成した非機密の`registry.sql`を管理接続で登録し、登録簿とconfigのID/kind/hash/byte数/件数を照合してから一時取込口で転送する。完了後はchunk単位の再読取に加えて、DB内の原文を要素ID/nameのC順で連結し直し元manifestの全ファイルhashと比較する。`graph-store-close.sql`と取込口410、token除去で経路を閉じる。原文を受け取る一時roleと、本人用の読取runtime roleを使い分ける。実行結果は現況一覧を参照する。
 
 M-1cの現行実証: Python Worker専用のasync入口から既存Asset/MCPの合成契約が実Cloudflareで200となり、同一threadのRLock操作も成功した。元のFastAPI入口やin-memory永続化をそのまま使えるという意味ではない。無料CPU/メモリーでの製品処理は個別に実証する。既存Pythonのdomain/projectionを再利用するprivate Worker＋Postgres読取境界を先に使い、不要なTypeScriptでの意味判定再実装を避ける。Thin TSは本人認証・MCP transportと静的UI配信を担う。直接接続には無料Hyperdriveを使い、query cacheを無効化、Supabaseの既知CAとverify-fullで接続し、学習データへ権限を持たない専用roleを使う。資格情報はDB内で生成して本人の公開鍵へ暗号化して渡し、平文を会話・管理ツールへのSQL本文・Gitへ出さない。ローカル生成鍵/CLIは移行時の一回限りで、PC常駐には使わない。

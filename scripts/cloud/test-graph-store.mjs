@@ -24,6 +24,10 @@ try {
   sql('create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls; alter default privileges grant usage on schemas to service_role; alter default privileges grant all on tables to service_role; alter default privileges grant execute on functions to service_role;');
   sql(readFileSync(new URL('./graph-store.sql', import.meta.url)));
   sql(readFileSync(new URL('./graph-store.test.sql', import.meta.url)));
+  for (const file of ['graph-reader.sql', 'graph-runtime.sql', 'graph-runtime.test.sql',
+    'graph-aggregate.sql', 'graph-runtime-integrity.sql', 'graph-aggregate.test.sql', 'graph-runtime-integrity.test.sql']) {
+    sql(readFileSync(new URL('./' + file, import.meta.url)));
+  }
   console.log('Isolated PostgreSQL graph contracts: PASS');
 } catch { console.error('Isolated PostgreSQL graph contracts: FAIL (no input details logged)'); process.exitCode = 1; }
 finally { if (started) run(['stop', container], undefined, true); }
