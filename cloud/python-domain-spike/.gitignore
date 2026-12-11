@@ -1,0 +1,9 @@
+.venv/
+.venv-workers/
+.wrangler/
+python_modules/
+domain-package/build/
+domain-package/*.egg-info/
+src/vendor/
+src/__pycache__/
+src/nebula/__pycache__/

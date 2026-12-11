@@ -1,0 +1,21 @@
+{
+  "name": "nebula-domain-spike",
+  "main": "src/entry.py",
+  "compatibility_date": "2026-12-11",
+  "compatibility_flags": [
+    "python_workers"
+  ],
+  "account_id": "185641b7a20193616176ac3379e97a62",
+  "workers_dev": false,
+  "preview_urls": false,
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "5c14e3f64fea4a78a7b5bfb036c27440"
+    },
+    {
+      "binding": "HYPERDRIVE_WRITE",
+      "id": "9623eb2f9251443e8287576393712b07"
+    }
+  ]
+}

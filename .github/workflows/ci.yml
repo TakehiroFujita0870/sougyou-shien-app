@@ -39,5 +39,7 @@ jobs:
       - name: PostgreSQL read query contracts
         run: node scripts/cloud/test-postgres-read.mjs
       - uses: astral-sh/setup-uv@v6
+      - name: Private Python Worker lock
+        run: uv lock --check --project cloud/python-domain-spike
       - run: uv sync --locked --all-groups
       - run: uv run pytest
