@@ -200,6 +200,29 @@ def test_edit_archive_restore_append_history_and_supersedes_edges():
         store.archive_asset(restored.target_id, expected_revision=3, idempotency_key="stale-archive")
 
 
+@pytest.mark.parametrize("scalar_revision", [0, 1])
+def test_legacy_initial_asset_without_lineage_fields_can_be_edited(scalar_revision):
+    root = asset()
+    record = node_record(root)
+    props = record["properties"]
+    payload = json.loads(props["payload_json"])
+    for key in ("revision", "supersedes_id"):
+        payload.pop(key)
+    props["payload_json"] = json.dumps(payload)
+    props["revision"] = scalar_revision
+    props.pop("supersedes_id", None)
+    original = copy.deepcopy(record)
+    cursor = FakeCursor([record])
+    result = PostgresAssetWriteService(cursor, OWNER).revise_asset(
+        asset_id=root.id, name="Revised", description="Updated", expected_revision=1,
+        idempotency_key="legacy-edit",
+    )
+    assert result.revision == 2
+    assert cursor.records == [original]
+    assert len(cursor.runtime_nodes) == 2
+    assert cursor.runtime_relationships[0]["record"]["end_node_element_id"] == record["element_id"]
+
+
 def test_runtime_and_imported_audit_receipts_replay_or_reject_key_reuse():
     cursor = FakeCursor()
     store = PostgresAssetWriteService(cursor, OWNER)

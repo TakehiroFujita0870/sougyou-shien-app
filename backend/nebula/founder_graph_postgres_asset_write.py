@@ -136,11 +136,12 @@ def _asset_from_record(element_id: str, raw: Any, *, owner_id: str) -> tuple[Ass
         or not isinstance(props.get("id"), str) or not props["id"]
     ):
         raise GraphWriteError("persisted Asset history is invalid")
-    expected: dict[str, Any] = {"owner_id": owner_id, "expected_id": props["id"], "allow_legacy_initial_row": True}
+    expected: dict[str, Any] = {
+        "owner_id": owner_id, "expected_id": props["id"],
+        "allow_legacy_initial_row": True, "expected_supersedes_id": props.get("supersedes_id"),
+    }
     if "revision" in props:
         expected["expected_revision"] = props["revision"]
-    if "supersedes_id" in props:
-        expected["expected_supersedes_id"] = props["supersedes_id"]
     try:
         asset = decode_asset_lifecycle_record(payload, **expected)
     except (TypeError, ValueError):

@@ -1,7 +1,7 @@
-import asyncio
 from urllib.parse import urlsplit
 
-from pg8000 import dbapi
+import database
+from asset_routes import request_method, route_asset_request
 from nebula.founder_graph import Asset, AssetKind
 from nebula.founder_graph_mcp import McpReadSurface
 from nebula.founder_graph_mcp_write import McpWriteSurface
@@ -13,11 +13,9 @@ from nebula.local_graph_view import read_local_graph
 from nebula.local_home import read_local_home
 from nebula.local_overview import read_local_overview
 from nebula.local_record_lifecycle import read_local_deleted_records
-from workers import Response, WorkerEntrypoint
+from workers import Request, Response, WorkerEntrypoint
 
-OWNER_ID = "owner-mvp"
-_DB_LOCK = asyncio.Lock()
-dbapi.paramstyle = "pyformat"
+OWNER_ID = database.OWNER_ID
 
 
 class SyntheticWritePort:
@@ -45,8 +43,17 @@ class SyntheticReadPort:
 
 class Default(WorkerEntrypoint):
     async def fetch(self, request):
+        if not isinstance(request, Request):
+            request = Request(request)
         path = urlsplit(request.url).path
-        if getattr(request, "method", "GET") != "GET":
+        asset_response = await route_asset_request(request, getattr(self, "env", None))
+        if asset_response is not None:
+            return Response.json(
+                asset_response.body,
+                status=asset_response.status,
+                headers=dict(asset_response.headers),
+            )
+        if request_method(request) != "GET":
             return Response.json({"code": "method_not_allowed"}, status=405)
         if path == "/health":
             return await self._health()
@@ -97,78 +104,19 @@ class Default(WorkerEntrypoint):
         })
 
     async def _health(self):
-        async with _DB_LOCK:
-            connection = None
-            cursor = None
-            try:
-                hyperdrive = getattr(getattr(self, "env", None), "HYPERDRIVE", None)
-                if hyperdrive is None:
-                    return Response.json({"code": "unavailable"}, status=503)
-                values = tuple(getattr(hyperdrive, key, None) for key in ("host", "port", "user", "password", "database"))
-                if any(value is None for value in values):
-                    return Response.json({"code": "unavailable"}, status=503)
-                host, port, user, password, database = values
-                connection = dbapi.connect(
-                    host=host,
-                    port=int(port),
-                    user=user,
-                    password=password,
-                    database=database,
-                    timeout=10,
-                )
-                cursor = connection.cursor()
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                cursor.execute("SET LOCAL statement_timeout = '5000ms'")
+        try:
+            async with database.cursor_transaction(self.env, write=False) as cursor:
                 cursor.execute("SELECT 1")
                 row = cursor.fetchone()
                 if row is None or row[0] != 1:
-                    connection.rollback()
-                    return Response.json({"code": "unavailable"}, status=503)
-                connection.commit()
-                return Response.json({"status": "ok", "database": "running", "api": "running"})
-            except Exception:
-                if connection is not None:
-                    try:
-                        connection.rollback()
-                    except Exception:
-                        pass
-                return Response.json({"code": "unavailable"}, status=503)
-            finally:
-                if cursor is not None:
-                    try:
-                        cursor.close()
-                    except Exception:
-                        pass
-                if connection is not None:
-                    try:
-                        connection.close()
-                    except Exception:
-                        pass
+                    raise database.DatabaseUnavailable()
+            return Response.json({"status": "ok", "database": "running", "api": "running"})
+        except Exception:
+            return Response.json({"code": "unavailable"}, status=503)
 
     async def _read_projection(self, path):
-        async with _DB_LOCK:
-            connection = None
-            cursor = None
-            try:
-                hyperdrive = getattr(getattr(self, "env", None), "HYPERDRIVE", None)
-                if hyperdrive is None:
-                    return Response.json({"code": "unavailable"}, status=503)
-                values = tuple(getattr(hyperdrive, key, None) for key in ("host", "port", "user", "password", "database"))
-                if any(value is None for value in values):
-                    return Response.json({"code": "unavailable"}, status=503)
-                host, port, user, password, database = values
-                connection = dbapi.connect(
-                    host=host,
-                    port=int(port),
-                    user=user,
-                    password=password,
-                    database=database,
-                    timeout=10,
-                )
-                cursor = connection.cursor()
-                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                cursor.execute("SET LOCAL statement_timeout = '5000ms'")
-
+        try:
+            async with database.cursor_transaction(self.env, write=False) as cursor:
                 def fetch_rows(sql, params):
                     cursor.execute(sql, params)
                     if cursor.description is None:
@@ -187,25 +135,7 @@ class Default(WorkerEntrypoint):
                 else:
                     projection = read_local_deleted_records(PostgresHomeStore(fetch_rows), owner_id=OWNER_ID)
                 if not isinstance(projection, dict) or projection.get("status") not in {"ready", "empty"}:
-                    connection.rollback()
-                    return Response.json({"code": "unavailable"}, status=503)
-                connection.commit()
-                return Response.json(projection)
-            except Exception:
-                if connection is not None:
-                    try:
-                        connection.rollback()
-                    except Exception:
-                        pass
-                return Response.json({"code": "unavailable"}, status=503)
-            finally:
-                if cursor is not None:
-                    try:
-                        cursor.close()
-                    except Exception:
-                        pass
-                if connection is not None:
-                    try:
-                        connection.close()
-                    except Exception:
-                        pass
+                    raise database.DatabaseUnavailable()
+            return Response.json(projection)
+        except Exception:
+            return Response.json({"code": "unavailable"}, status=503)

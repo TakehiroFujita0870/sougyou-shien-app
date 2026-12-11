@@ -5,7 +5,12 @@ from a local path dependency and exercises the real MCP schemas, `Asset`
 validation, and a synthetic read port at `/spike`. The synthetic write port is
 a no-op recorder. Private `/home` and `/graph` read the approved owner database
 through Hyperdrive using the existing projections; `/health` runs `SELECT 1`.
-These routes never mutate records and have no public deployment route.
+The read routes never mutate records. Owner-bound Asset editing and archive /
+restore use the separate `HYPERDRIVE_WRITE` binding and existing domain command
+engine in one READ COMMITTED transaction. The private MCP catalog advertises
+only implemented tools (`capture_asset` initially); unsupported commands stay
+unavailable. No route has a public deployment URL. The gateway must authenticate
+the owner and apply its browser CSRF check before forwarding writes.
 
 From this directory, use the pinned Cloudflare CLI:
 
