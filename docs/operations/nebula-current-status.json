@@ -1,7 +1,13 @@
 {
-  "updated_at": "2026-12-11T15:05:45Z",
-  "baseline_main": "d73e4e514a93",
+  "updated_at": "2026-12-11T15:48:51Z",
+  "baseline_main": "da278cc6cc6b",
   "items": [
+    {
+      "id": "cloud_private_mcp_read", "title": "既存記録とレポートのクラウドMCP読取", "scope": "private-owner-shareable-fetch-and-current-brief",
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
+      "note": "本人専用の内部MCPで、現行の共有記録と最新Markdownレポートを読み取れる。通常ChatGPTの接続はまだ架空メモ用で、製品切替とは区別する。検索とレポート書込は未公開。",
+      "evidence": [{"recorded_at": "2026-12-11T15:48:51Z", "scope": "private-owner-shareable-fetch-and-current-brief", "result": "passed", "reference": "PR #489/#490。配備ec226a12の内部catalogはfetch/fetch_idea_briefと実装済みcapture3種だけ。認証済みCLIの私的previewから現行Idea/Asset39件を検査し、共有可36件はID一致で取得、非共有3件は404、想定外応答0。Brief12件を取得、1件は未作成、Markdownを持つ10件は本人UIの保存本文と全文一致。件数・状態だけを出力し私的本文やIDをログへ出さず、架空記録の追加なし。一時CLI待受は停止し閉鎖済み。Worker全ルート34件と全体CI成功。"}]
+    },
     {
       "id": "cloud_asset_write", "title": "クラウドでのアセット保存・編集・削除復元", "scope": "private-postgres-owner-asset-write-and-browser-edit",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",

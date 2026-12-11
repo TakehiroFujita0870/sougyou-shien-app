@@ -14,6 +14,16 @@ until their ports are ready. General MCP input is bounded to 1 MiB; Asset UI
 input remains 32 KiB. No route has a public deployment URL. The gateway must authenticate
 the owner and apply its browser CSRF check before forwarding writes.
 
+The private `POST /backup/export` route is available only over a service binding
+with the fixed owner header. It exports the owner's original records, runtime
+changes, receipts, aggregate snapshots and import/schema metadata from a single
+read-only PostgreSQL snapshot. Its NDJSON framing includes exact-byte hashes and
+counts; a failed or oversized export returns no partial backup. Limits are
+32 MiB total, 256 KiB per frame and 100,000 frames including header/trailer.
+This route is never exposed by the browser gateway or the MCP catalog. The
+separate backup Worker encrypts the bytes before independent storage; exporting
+alone is not proof that a usable backup was stored or restored.
+
 From this directory, use the pinned Cloudflare CLI:
 
 ```sh

@@ -2,6 +2,7 @@ from urllib.parse import urlsplit
 
 import database
 from asset_routes import request_method, route_asset_request
+from backup_routes import route_backup_request
 from mcp_routes import route_mcp_request
 from nebula.founder_graph import Asset, AssetKind
 from nebula.founder_graph_mcp import McpReadSurface
@@ -47,6 +48,11 @@ class Default(WorkerEntrypoint):
         if not isinstance(request, Request):
             request = Request(request)
         path = urlsplit(request.url).path
+        backup_response = await route_backup_request(request, getattr(self, "env", None))
+        if isinstance(backup_response, bytes):
+            return Response(backup_response, headers={"content-type": "application/x-ndjson", "cache-control": "no-store"})
+        if backup_response is not None:
+            return Response.json(backup_response.body, status=backup_response.status, headers=dict(backup_response.headers))
         for route in (route_mcp_request, route_asset_request):
             route_response = await route(request, getattr(self, "env", None))
             if route_response is not None:

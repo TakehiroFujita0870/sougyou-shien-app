@@ -16,6 +16,10 @@ class FakeResponse:
         self.status = status
         self.headers = headers or {}
 
+    @staticmethod
+    def json(body, status=200, headers=None):
+        return FakeResponse(body, status, headers)
+
 
 class FakeWorkersEntrypoint:
     def __init__(self, ctx=None, env=None):
@@ -44,7 +48,7 @@ class FakeRequest:
 
 def _entry_module():
     stub = ModuleType("workers")
-    stub.Response = SimpleNamespace(json=lambda body, status=200, headers=None: FakeResponse(body, status, headers))
+    stub.Response = FakeResponse
     stub.Request = FakeWorkersRequest
     stub.WorkerEntrypoint = FakeWorkersEntrypoint
     with patch.dict(sys.modules, {"workers": stub}):
@@ -55,6 +59,17 @@ entry = _entry_module()
 
 
 class EntrypointRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_backup_returns_ndjson_bytes_without_json_wrapping(self):
+        worker = entry.Default(env=object())
+        payload = b'{"type":"header"}\n{"type":"trailer"}\n'
+        with patch.object(entry, "route_backup_request", AsyncMock(return_value=payload)), patch.object(
+            entry, "route_mcp_request", AsyncMock(),
+        ) as mcp:
+            result = await worker.fetch(FakeRequest("POST", "/backup/export"))
+        self.assertEqual(result.body, payload)
+        self.assertEqual(result.headers, {"content-type": "application/x-ndjson", "cache-control": "no-store"})
+        mcp.assert_not_awaited()
+
     async def test_domain_mcp_dispatch_precedes_asset_only_catalog_fallback(self):
         worker = entry.Default(env=object())
         response = RouteResponse({"read": [{"name": "fetch"}], "write": [{"name": "capture_idea"}]})
