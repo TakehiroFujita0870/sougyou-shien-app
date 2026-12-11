@@ -2,6 +2,7 @@ from urllib.parse import urlsplit
 
 import database
 from asset_routes import request_method, route_asset_request
+from mcp_routes import route_mcp_request
 from nebula.founder_graph import Asset, AssetKind
 from nebula.founder_graph_mcp import McpReadSurface
 from nebula.founder_graph_mcp_write import McpWriteSurface
@@ -46,13 +47,14 @@ class Default(WorkerEntrypoint):
         if not isinstance(request, Request):
             request = Request(request)
         path = urlsplit(request.url).path
-        asset_response = await route_asset_request(request, getattr(self, "env", None))
-        if asset_response is not None:
-            return Response.json(
-                asset_response.body,
-                status=asset_response.status,
-                headers=dict(asset_response.headers),
-            )
+        for route in (route_mcp_request, route_asset_request):
+            route_response = await route(request, getattr(self, "env", None))
+            if route_response is not None:
+                return Response.json(
+                    route_response.body,
+                    status=route_response.status,
+                    headers=dict(route_response.headers),
+                )
         if request_method(request) != "GET":
             return Response.json({"code": "method_not_allowed"}, status=405)
         if path == "/health":
