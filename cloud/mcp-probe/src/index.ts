@@ -14,6 +14,7 @@ import {
   probeInputSchema,
   type ProbeAuthProps,
 } from "./probe.mjs";
+import { createBrowserRoutes, createPkcePair, hasReservedBrowserRedirect } from "./browser-routes.mjs";
 
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
 const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
@@ -132,15 +133,16 @@ function oauthHelpers(bindings: Env): OAuthHelpers {
   return bindings.OAUTH_PROVIDER;
 }
 
-async function showConsent(request: Request, bindings: Env): Promise<Response> {
+async function showConsent(request: Request, bindings: Env, browserRoutes: ReturnType<typeof createBrowserRoutes>): Promise<Response> {
   const oauth = oauthHelpers(bindings);
   const authRequest = await oauth.parseAuthRequest(request);
   const details = await oauth.describeConsent(authRequest);
   const consent = await oauth.beginConsent(authRequest);
-  return htmlResponse(renderConsentPage(details, consent.handle), consent.headers);
+  const browserConsent = await browserRoutes.renderConsent(authRequest.clientId, consent.handle);
+  return htmlResponse(browserConsent ?? renderConsentPage(details, consent.handle), consent.headers);
 }
 
-async function authorizeGithub(request: Request, bindings: Env): Promise<Response> {
+async function authorizeGithub(request: Request, bindings: Env, browserRoutes: ReturnType<typeof createBrowserRoutes>): Promise<Response> {
   const oauth = oauthHelpers(bindings);
   const form = await request.formData();
   const handle = form.get("handle");
@@ -155,16 +157,12 @@ async function authorizeGithub(request: Request, bindings: Env): Promise<Respons
   }
 
   const approved = await oauth.approveConsent(request, handle);
-  const verifier = crypto.randomUUID() + crypto.randomUUID();
+  const browserClient = await browserRoutes.isBrowserClient(approved.request.clientId);
+  const { verifier, challenge } = await createPkcePair();
   const { state, headers } = await oauth.beginUpstream(approved.request, {
-    data: { verifier },
+    data: { verifier, channel: browserClient ? "browser" : "mcp" },
     headers: approved.headers,
   });
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
   const target = new URL(GITHUB_AUTHORIZE_URL);
   target.searchParams.set("client_id", bindings.GITHUB_CLIENT_ID);
   target.searchParams.set("redirect_uri", bindings.GITHUB_CALLBACK_URL);
@@ -214,9 +212,9 @@ async function exchangeGithubCode(
   return accessToken;
 }
 
-async function finishGithubLogin(request: Request, bindings: Env): Promise<Response> {
+async function finishGithubLogin(request: Request, bindings: Env, browserRoutes: ReturnType<typeof createBrowserRoutes>): Promise<Response> {
   const oauth = oauthHelpers(bindings);
-  const upstream = await oauth.finishUpstream<{ verifier: string }>(request);
+  const upstream = await oauth.finishUpstream<{ verifier: string; channel?: "browser" | "mcp" }>(request);
   const callback = new URL(request.url);
   const code = callback.searchParams.get("code");
 
@@ -256,6 +254,13 @@ async function finishGithubLogin(request: Request, bindings: Env): Promise<Respo
       return new Response(null, { status: 302, headers: upstream.headers });
     }
 
+    if (upstream.data.channel === "browser") {
+      stage = "browser_session";
+      const browserResponse = await browserRoutes.completeBrowserLogin(request, githubUserId, upstream);
+      if (browserResponse) return browserResponse;
+      throw new Error("browser_session_unavailable");
+    }
+
     stage = "mcp_grant";
     const { redirectTo } = await oauth.completeAuthorization({
       request: upstream.request,
@@ -281,14 +286,17 @@ const defaultHandler = {
     }
 
     try {
+      const browserRoutes = createBrowserRoutes(bindings);
+      const browserResponse = await browserRoutes.fetch(request);
+      if (browserResponse) return browserResponse;
       if (url.pathname === "/authorize" && request.method === "GET") {
-        return await showConsent(request, bindings);
+        return await showConsent(request, bindings, browserRoutes);
       }
       if (url.pathname === "/authorize" && request.method === "POST") {
-        return await authorizeGithub(request, bindings);
+        return await authorizeGithub(request, bindings, browserRoutes);
       }
       if (url.pathname === "/callback" && request.method === "GET") {
-        return await finishGithubLogin(request, bindings);
+        return await finishGithubLogin(request, bindings, browserRoutes);
       }
       if (url.pathname === "/authorize" || url.pathname === "/callback") {
         return textResponse("この操作には対応していません。", 405);
@@ -311,6 +319,9 @@ export default new OAuthProvider<Env>({
   clientRegistrationEndpoint: "/register",
   defaultHandler,
   tokenEndpoint: "/token",
+  clientRegistrationCallback: ({ clientMetadata }) => hasReservedBrowserRedirect(clientMetadata, env.BROWSER_APP_ORIGIN)
+    ? { code: "invalid_client_metadata", description: "This redirect URI is reserved." }
+    : undefined,
   resourceMetadata: { resource: env.MCP_RESOURCE },
   accessTokenTTL: 3600,
   refreshTokenTTL: 0,

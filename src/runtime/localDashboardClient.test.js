@@ -4,6 +4,24 @@ import { createLocalDashboardClient, LocalDashboardClientError } from './localDa
 const localLocation = { origin: 'http://localhost:4173', hostname: 'localhost' };
 const servicesRunning = { database: 'running', api: 'running', tunnel: 'running' };
 
+it('accepts only the fixed HTTPS cloud origin while preserving same-origin transport', async () => {
+  const origin = 'https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev';
+  const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ status: 'ready', ideas: [], assets: [] }));
+  await createLocalDashboardClient({ fetchImpl, location: { origin, hostname: new URL(origin).hostname } }).getHome();
+  expect(fetchImpl).toHaveBeenCalledWith('/api/home', expect.objectContaining({
+    credentials: 'same-origin', mode: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+  }));
+  const client = createLocalDashboardClient({ fetchImpl, location: { origin, hostname: new URL(origin).hostname } });
+  const previousCalls = fetchImpl.mock.calls.length;
+  await expect(client.start()).rejects.toBeInstanceOf(LocalDashboardClientError);
+  await expect(client.stop()).rejects.toBeInstanceOf(LocalDashboardClientError);
+  expect(fetchImpl.mock.calls).toHaveLength(previousCalls);
+  for (const blocked of [origin.replace('https:', 'http:'), `${origin}:8443`, `${origin}.example.test`, origin.replace('nebula-', 'other-')]) {
+    expect(() => createLocalDashboardClient({ location: { origin: blocked, hostname: new URL(blocked).hostname } })).toThrow();
+  }
+  expect(() => createLocalDashboardClient({ location: { origin, hostname: 'example.test' } })).toThrow();
+});
+
 function jsonResponse(body, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
 }
