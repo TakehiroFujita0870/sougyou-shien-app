@@ -22,7 +22,6 @@ from nebula.founder_graph_write import (
     WriteReceipt,
 )
 from nebula.local_home import LocalAssetWriter
-from nebula.local_record_lifecycle import LocalRecordLifecycleWriter
 
 
 MAX_UI_BODY_BYTES = 32 * 1024
@@ -313,8 +312,9 @@ async def _lifecycle(request: Any, env: Any, asset_id: str, action: str) -> Rout
         return _error("invalid_request", 400)
     try:
         async with database.cursor_transaction(env, write=True) as cursor:
-            writer = LocalRecordLifecycleWriter(PostgresAssetWriteService(cursor, database.OWNER_ID))
-            receipt = writer.transition("asset", action, asset_id, **payload)
+            writer = PostgresAssetWriteService(cursor, database.OWNER_ID)
+            command = {"archive": writer.archive_asset, "restore": writer.restore_asset}[action]
+            receipt = command(asset_id, **payload)
             body = _ui_receipt(receipt)
         return RouteResponse(body)
     except Exception as error:
