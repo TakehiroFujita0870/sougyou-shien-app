@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import asset_routes
+from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService as ActualAssetWriteService
 import database
 from nebula.founder_graph import AssetKind
 from nebula.founder_graph_write import (
@@ -59,11 +60,6 @@ class RecordingPort:
     def restore_asset(self, asset_id, *, expected_revision, idempotency_key):
         return self._receipt("restore_asset", asset_id, expected_revision + 1, idempotency_key)
 
-    def archive_idea(self, *_args, **_kwargs):
-        raise AssertionError("the Asset route must not call Idea lifecycle methods")
-
-    restore_idea = archive_idea
-
     def put_node(self, node, *, idempotency_key, operation="put_node", **_kwargs):
         self.calls.append((operation, node, idempotency_key))
         if self.error:
@@ -78,6 +74,9 @@ class FakeCursor:
 
     def execute(self, sql, params=None):
         self.statements.append((sql, params))
+
+    def fetchall(self):
+        return []
 
     def close(self):
         self.closed = True
@@ -132,6 +131,22 @@ class AssetRouteTests(unittest.IsolatedAsyncioTestCase):
         if headers:
             values.update(headers)
         return FakeRequest(method, path, body, values)
+
+    async def test_real_asset_adapter_interface_supports_lifecycle_without_idea_methods(self):
+        self.assertFalse(hasattr(ActualAssetWriteService, "archive_idea"))
+        self.assertFalse(hasattr(ActualAssetWriteService, "restore_idea"))
+        for action in ("archive", "restore"):
+            receipt = WriteReceipt(f"{action}_asset", "asset-current", "asset", 2, f"{action}-actual")
+            with patch.object(asset_routes, "PostgresAssetWriteService", ActualAssetWriteService), patch.object(
+                ActualAssetWriteService, f"{action}_asset", autospec=True, return_value=receipt,
+            ) as command:
+                result = await asset_routes.route_asset_request(self.request(
+                    "POST", f"/records/asset/asset-current/{action}",
+                    {"expected_revision": 1, "idempotency_key": f"{action}-actual"},
+                ), object())
+            self.assertEqual((result.status, result.body["revision"]), (200, 2))
+            self.assertIsInstance(command.call_args.args[0], ActualAssetWriteService)
+            self.assertEqual(command.call_args.args[1], "asset-current")
 
     async def test_asset_edit_uses_only_approved_fields_and_returns_minimal_receipt(self):
         request = self.request("PUT", "/assets/asset-1", {
