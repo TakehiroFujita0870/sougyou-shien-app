@@ -1,0 +1,26 @@
+{
+  "name": "nebula-backup-worker",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-12-11",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [
+    {
+      "binding": "DOMAIN_API",
+      "service": "nebula-domain-spike"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "BACKUP_KV",
+      "id": "dfb5fff29ee9419cab6050f08eeb1d5b"
+    }
+  ],
+  "triggers": {
+    "crons": ["0 3 * * *"]
+  },
+  "secrets": {
+    "required": ["BACKUP_RECIPIENT_PUBLIC_JWK"]
+  }
+}
