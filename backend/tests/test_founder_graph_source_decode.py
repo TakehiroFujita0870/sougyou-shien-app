@@ -278,7 +278,6 @@ def test_invalid_payload_error_never_echoes_source_body_or_url():
         (_row(_source_chain()[0][0], "Source"), "another-owner"),
     ],
     ids=["bad-envelope", "noncanonical-owner-input", "owner-mismatch"],
-    ids=["bad-envelope", "noncanonical-owner-input", "owner-mismatch"],
 )
 def test_invalid_read_nodes_row_or_expected_owner_is_rejected(row, owner):
     with pytest.raises(SourceChainDecodeError):

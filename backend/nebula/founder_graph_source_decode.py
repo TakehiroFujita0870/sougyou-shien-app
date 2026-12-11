@@ -209,7 +209,6 @@ def decode_source_chain_record(row: Mapping[str, Any], *, owner_id: str) -> Sour
     except SourceChainDecodeError:
         raise
     except Exception:
-    except Exception:
         raise SourceChainDecodeError("persisted source-chain record is invalid") from None
 
 
