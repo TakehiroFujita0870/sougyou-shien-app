@@ -354,7 +354,7 @@ class DatabaseTransactionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(connection.db_cursor.closed)
         self.assertTrue(connection.closed)
 
-    async def test_global_lock_serializes_reader_and_writer_transactions(self):
+    async def test_concurrent_requests_keep_distinct_connections_without_shared_waiters(self):
         connections = []
 
         def connect(**_kwargs):
@@ -375,7 +375,10 @@ class DatabaseTransactionTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(database.dbapi, "connect", connect):
             await asyncio.gather(use(False), use(True))
-        self.assertEqual(maximum, 1)
+        self.assertEqual(maximum, 2)
+        self.assertEqual(len(connections), 2)
+        self.assertIsNot(connections[0], connections[1])
+        self.assertTrue(all(connection.closed and connection.committed for connection in connections))
 
 
 if __name__ == "__main__":
