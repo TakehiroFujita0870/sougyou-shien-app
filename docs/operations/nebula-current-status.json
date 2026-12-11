@@ -1,7 +1,13 @@
 {
-  "updated_at": "2026-12-11T15:48:51Z",
-  "baseline_main": "da278cc6cc6b",
+  "updated_at": "2026-12-11T16:22:46Z",
+  "baseline_main": "c81055105b47",
   "items": [
+    {
+      "id": "cloud_encrypted_backup", "title": "独立した暗号化バックアップと復旧", "scope": "private-daily-kv-backup-and-isolated-restore",
+      "implementation": "implemented", "verification": "passed", "delivery": "mixed", "runtime": "active", "next_action": "integrate",
+      "note": "PC常駐不要の日次暗号化保存を配備し、実データの保存・ダウンロード・本人鍵での復号・空の隔離DBへの復元と全記録照合まで成功。復元用CLIと検査記録を正式版へ統合する。秘密鍵はクラウドへ送らず、PC外の本人管理コピーは別途必要。",
+      "evidence": [{"recorded_at": "2026-12-11T16:22:46Z", "scope": "private-daily-kv-backup-and-isolated-restore", "result": "passed", "reference": "PR #491/#492。内部export配備ed95ed03・暗号化Worker配備1c044e2e。実1712レコード/10641166バイトを11暗号化chunkへ保存し、専用KVから13objectを取得。オフライン復号後、限定label付き空のPG17へ全件復元しreader権限で再export。全記録SHA・表別件数が元コピーと一致し、既存DBへの再復元は拒否。隔離DBは終了済み。元1117ノード/441関係とpublic6表を変更せず、公開URLは内部2Workerとも404。一時CLI待受終了、8799番listener0。侵入検査5件成功。"}]
+    },
     {
       "id": "cloud_private_mcp_read", "title": "既存記録とレポートのクラウドMCP読取", "scope": "private-owner-shareable-fetch-and-current-brief",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
@@ -43,9 +49,9 @@
     },
     {
       "id": "cloud_product_cutover", "title": "通常データで使うクラウド版への切替", "scope": "production-cloud-mcp-api-ui-cutover",
-      "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "クラウド上のChatGPT接続は架空メモ専用のまま。全量保全/原文取込、本人用Webのホーム・星空読取とアセット編集・削除復元は成立した。通常MCPの保存・検索・管理処理と継続バックアップを含む製品切替は未完了。ローカルは停止したまま。新しい承認待ちではない。",
-      "evidence": [{"recorded_at": "2026-12-11T10:55:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "現行mainと移行契約監査。FastAPI/Python・Neo4j固有のwrite/read/job処理とloopback固定のUI接続層は未移植。暗号化保管を製品切替と混同しない。"}]
+      "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "active", "next_action": "integrate",
+      "note": "本人用Webのホーム・星空読取とアセット編集・削除復元、内部MCPの記録取得と初期保存、日次暗号化保存は稼働中。公開ChatGPT接続は架空メモ専用のままで、本切替は未完了。検索・レポート更新・意味整理・管理処理の接続と通し確認が残る。ローカルは停止を維持。外部AI検索の送信範囲確認だけは別途回答待ち。",
+      "evidence": [{"recorded_at": "2026-12-11T16:10:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "main 2d77b487fc16と実配備の照合。全量保全・原文取込、Web操作、MCP内部fetch/Brief読取・capture、独立KV暗号化保存まで個別の実機検査成功。関連各項目に範囲別の根拠を保持。公開MCPの通常版切替・意味整理・検索モデル有効化を未実施のまま完了と扱わない。"}]
     },
     {
       "id": "cloud_connection_probe", "title": "本人限定のクラウド保存接続試験", "scope": "cloud-synthetic-auth-mcp-probe",

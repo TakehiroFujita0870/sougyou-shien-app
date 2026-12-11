@@ -38,4 +38,14 @@ ownership and relationship consistency. Neither a successful export nor an
 encrypted object upload alone proves recoverability. Credentials and application
 deployment configuration require separate owner-controlled recovery copies.
 
+For a database recovery check, provision the existing graph store/reader/runtime/
+aggregate/integrity/backup-reader DDL in a fresh local PostgreSQL 17 container.
+Label it `nebula.purpose=backup-restore` and publish its port on `127.0.0.1` only.
+Then run `uv run --locked --with pg8000==1.31.8 python
+scripts/cloud/restore-postgres-backup.py --container <name> --database <fresh-db>
+--snapshot <verified-ndjson>` from the repository root. This refuses non-local
+containers, an unlabeled target and nonempty tables; it never connects to the
+cloud DB. Compare a new owner-reader export's counts and record hash with the
+original backup before accepting recovery, then remove the temporary container.
+
 Run synthetic checks with `node --test test/backup-worker.test.mjs`.
