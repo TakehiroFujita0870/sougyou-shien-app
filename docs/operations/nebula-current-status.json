@@ -1,7 +1,13 @@
 {
-  "updated_at": "2026-12-11T10:55:00Z",
-  "baseline_main": "f03101051409",
+  "updated_at": "2026-12-11T12:44:04Z",
+  "baseline_main": "caa458f55cf0",
   "items": [
+    {
+      "id": "cloud_graph_intake", "title": "全記録のPostgres取込と原文一致", "scope": "private-postgres-full-graph-intake",
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
+      "note": "暗号化保管とは別に、製品向けの非公開領域へ全物理記録を取り込んだ。元JSONL原文と生成JSONBを併存させ、非公開属性・版・削除状態・旧ベクトル・ジョブを落とさない。本人用API/UIへの接続は別工程であり未完了。",
+      "evidence": [{"recorded_at": "2026-12-11T12:44:04Z", "scope": "private-postgres-full-graph-intake", "result": "passed", "reference": "M-1a。1117点・441関係・70索引定義・29制約定義を24chunkで移送。chunk再読取hash・件数・FKが一致し、SQLで4ファイル全体を再構成して元manifestと比較、差分0。登録簿と実行済み件数の差分0。専用取込口410、token削除、importerとanon/authenticated/service_roleの読取権限なし。独立したPG17で再送/改ざん/同一chunk重複/欠落端点/部分rollback/非ASCII順序/既定service_role権限の取消を検査。Node分割・登録SQL検査とSonnet独立レビュー合格。"}]
+    },
     {
       "id": "cloud_full_data_preservation", "title": "全データの暗号化クラウド保全とローカル停止", "scope": "frozen-local-full-graph-encrypted-cloud-archive",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
@@ -11,7 +17,7 @@
     {
       "id": "cloud_product_cutover", "title": "通常データで使うクラウド版への切替", "scope": "production-cloud-mcp-api-ui-cutover",
       "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "クラウド上の本人接続は架空メモ専用のまま。全データは暗号化保全済みだが、通常の保存・検索・管理処理、星空UI、継続バックアップを動かす製品用移植はM-1〜M-8に残る。ローカルは停止しており、通常Nebulaは切替完了まで利用不可。新しい承認待ちではない。",
+      "note": "クラウド上のChatGPT接続は架空メモ専用のまま。全データは暗号化保全とPostgresへの原文取込が完了した。通常の保存・検索・管理処理、星空UI、継続バックアップを動かす製品用移植はM-1b〜M-8に残る。ローカルは停止しており、通常Nebulaは切替完了まで利用不可。新しい承認待ちではない。",
       "evidence": [{"recorded_at": "2026-12-11T10:55:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "現行mainと移行契約監査。FastAPI/Python・Neo4j固有のwrite/read/job処理とloopback固定のUI接続層は未移植。暗号化保管を製品切替と混同しない。"}]
     },
     {
