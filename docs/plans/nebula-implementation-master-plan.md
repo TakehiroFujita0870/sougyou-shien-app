@@ -28,6 +28,22 @@ Then: 欠落・意図しない共有変更がなく、件数・ID・原文hash�
 
 次はM-1の現行domain/read/write契約に沿う製品用Postgres表と原子的処理の移植を行い、保全済み全量を再取込する。続いてM-2/M-3、M-4/M-5、M-6、M-7/M-8の順に既存受入条件で確認する。旧ローカルMCPへ書かず、復旧が必要な場合は旧volumeを起動し、停止marker・task・dashboardを明示的に復帰させる。旧stop-intent helperはWindows PowerShellで権限例外になったため、今回の停止では同じowner/SYSTEM/AdministratorsのACLを確認したmarkerとtask無効化を直接使った。再開時にhelperの成功を推測しない。
 
+#### M-1の実行単位
+
+- M-1a（類推可能）: 非公開`nebula_graph`へ、全ノード・関係の要素IDとcanonical JSONL原文を保持する取込表を追加する。JSONBは原文から生成し、元の`payload_json`文字列・所有者・状態・版・埋め込みを削らない。関係の両端にFKを張り、取込をchunk単位の原子的処理・hash固定・冪等再送で行う。検査: 独立した読戻しで件数・元ファイル全体hash・全端点が一致する。匿名/通常ログイン/別schemaのアプリは読めない。一時取込口は完了後410・専用role無効化とする。実データをモデル/ログへ通さず、本人CLIから承認済みHTTPS先へ転送する。
+- M-1b（類推可能）: 実際のDTOと現行のread/write/evidence/assertion/job契約に合わせて検索投影と更新境界を実装する。M-1aの全量表だけを製品利用の完成と呼ばない。検査: 既存合否例に対応する所有者・共有・現行版・期待版・再送・削除復元と根拠参照の検査を通す。
+- M-1c（未知、先行スパイク15分）: Cloudflare公式のPython Workers GA・FastAPI・Postgres対応の現行仕様を確認し、既存Python domain/MCPを再利用する入口が無料CPU/メモリー内で成立するか判定する。検査: 対応パッケージ・同期I/O・threading依存・実runtimeの小さな合成契約を照合する。未成立なら既承認の薄いTypeScript＋SQLへ戻し、Python対応の調査だけを移行の停止条件にしない。PyTorchとローカルモデルは移さない。
+
+Given: 本人が承認した保全済み全量と無料の共用project、既存学習アプリ。
+When: M-1aの専用取込を完了し、別要求で全量hash・件数・FK・権限を検査する。
+Then: 元の全記録をPostgresで保持し、学習側と非公開境界を変えず、製品向けの検索投影と本人用APIへ接続できる状態になる。通常のクラウド利用はM-2以後の実証まで未完了とする。
+
+ADR補足: 全量の原文を保持する物理対応表を先に作り、typed projectionと原子的なdomain更新を重ねる。少数のIdea/Asset/Sourceだけを新形式へ変換して旧版・管理状態を失う案と、会話モデルへ全件を渡して移行する案は採用しない。
+
+M-1aの実行入口は`scripts/cloud/graph-store.sql`と`graph-import.mjs`。`prepare`が生成した非機密の`registry.sql`を管理接続で登録し、登録簿とconfigのID/kind/hash/byte数/件数を照合してから一時取込口で転送する。完了後はchunk単位の再読取に加えて、DB内の原文を要素ID/nameのC順で連結し直し元manifestの全ファイルhashと比較する。`graph-store-close.sql`と取込口410、token除去で経路を閉じる。原文を受け取る一時roleと、本人用の読取runtime roleを使い分ける。実行結果は現況一覧を参照する。
+
+M-1cの現行実証: Python Worker専用のasync入口から既存Asset/MCPの合成契約が実Cloudflareで200となり、同一threadのRLock操作も成功した。元のFastAPI入口やin-memory永続化をそのまま使えるという意味ではない。無料CPU/メモリーでの製品処理は個別に実証する。既存Pythonのdomain/projectionを再利用するprivate Worker＋Postgres読取境界を先に使い、不要なTypeScriptでの意味判定再実装を避ける。Thin TSは本人認証・MCP transportと静的UI配信を担う。直接接続には無料Hyperdriveを使い、query cacheを無効化、Supabaseの既知CAとverify-fullで接続し、学習データへ権限を持たない専用roleを使う。資格情報はDB内で生成して本人の公開鍵へ暗号化して渡し、平文を会話・管理ツールへのSQL本文・Gitへ出さない。ローカル生成鍵/CLIは移行時の一回限りで、PC常駐には使わない。
+
 M-0検証記録（2026-11-29）:
 - Supabase公式MCPで本人組織のFree契約と新規projectの月額見積0を確認。既存projectはACTIVE_HEALTHY。作成・費用確定操作は未実施。
 - 同projectの読取SQLで、架空の3点・最大2hopの再帰探索が成功。これはSQLの実行確認であり、全グラフRAGの再現成功とはしない。既存レコードやスキーマの変更なし。

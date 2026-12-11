@@ -27,10 +27,10 @@ export function decrypt(data, key) {
   cipher.setAuthTag(data.subarray(20, 36));
   return gunzipSync(Buffer.concat([cipher.update(data.subarray(36)), cipher.final()]));
 }
-function privateFile(path, data) {
+export function privateFile(path, data) {
   writeFileSync(path, data, { flag: 'wx', mode: 0o600 });
 }
-function privateDirectory(path) {
+export function privateDirectory(path) {
   if (path !== realpathSync(path) || /(?:^|[\\/])OneDrive(?:[\\/]|$)/i.test(path)) throw new Error('unsafe directory');
   let cursor = path;
   while (true) {
