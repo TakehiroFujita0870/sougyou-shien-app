@@ -4,13 +4,13 @@
   "items": [
     {
       "id": "cloud_full_data_preservation", "title": "全データの暗号化クラウド保全とローカル停止", "scope": "frozen-local-full-graph-encrypted-cloud-archive",
-      "implementation": "implemented", "verification": "passed", "delivery": "working_tree", "runtime": "active", "next_action": "integrate",
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
       "note": "全ノード・関係・属性・履歴・削除状態・ジョブ・旧ベクトル・索引/制約定義とnative dumpを暗号化保管。製品用DB/API/UIの移植完了ではない。ローカル通常サービス・自動起動は本人指示で停止し、下記の過去の成功検査は維持しつつローカル機能の稼働反映をnot_deployedへ更新した。",
       "evidence": [{"recorded_at": "2026-12-11T10:55:00Z", "scope": "frozen-local-full-graph-encrypted-cloud-archive", "result": "passed", "reference": "master plan本人データ移行の実行許可。通常DBを停止してneo4j/systemのnative dumpを作成し隔離volumeへload成功。書込入口を停止した通常DBから1117点・441関係・70索引・29制約をJSONL化し別呼出verify成功。暗号化7artifactを10partとしてSupabase非公開専用schemaへ保存し、全件download/復号/原文hash一致。SQLでも全ciphertextのhash/byte一致。転送口410と専用roleのschema/table権限撤去・一時token除去を確認。復旧鍵は本人限定のWSL/Windows双方へ保存。旧PC起動task無効・3サービスinactive・DBexited。"}]
     },
     {
       "id": "cloud_product_cutover", "title": "通常データで使うクラウド版への切替", "scope": "production-cloud-mcp-api-ui-cutover",
-      "implementation": "not_started", "verification": "partial", "delivery": "working_tree", "runtime": "not_deployed", "next_action": "implement",
+      "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
       "note": "クラウド上の本人接続は架空メモ専用のまま。全データは暗号化保全済みだが、通常の保存・検索・管理処理、星空UI、継続バックアップを動かす製品用移植はM-1〜M-8に残る。ローカルは停止しており、通常Nebulaは切替完了まで利用不可。新しい承認待ちではない。",
       "evidence": [{"recorded_at": "2026-12-11T10:55:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "現行mainと移行契約監査。FastAPI/Python・Neo4j固有のwrite/read/job処理とloopback固定のUI接続層は未移植。暗号化保管を製品切替と混同しない。"}]
     },
