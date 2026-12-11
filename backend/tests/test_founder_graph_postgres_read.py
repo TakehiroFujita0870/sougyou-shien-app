@@ -2,7 +2,18 @@ from __future__ import annotations
 
 import json
 
-from nebula.founder_graph import EgressPolicy, Idea, Status
+from nebula.founder_graph import (
+    Asset,
+    EgressPolicy,
+    Idea,
+    NodeType,
+    RelationAssertion,
+    RelationAssertionBasis,
+    RelationType,
+    RelationshipStatus,
+    Status,
+)
+from nebula.founder_graph_facet_hierarchy import project_facet_region
 from nebula.founder_graph_postgres_read import PostgresGraphViewStore, PostgresHomeStore
 from nebula.founder_graph_neo4j_codec import node_properties
 from nebula.founder_graph_neo4j_idea_brief import _serialize_persisted_idea_brief
@@ -82,6 +93,8 @@ class FakeReader:
         self.calls.append((sql, params))
         if "WITH e AS" in sql:
             return self.citations
+        if "ANY(%(evidence_ids)s)" in sql:
+            return [{"id": "e1"}]
         if "LIMIT 2501" in sql:
             return self.graph_nodes
         if "SELECT a.record->'properties'" in sql:
@@ -267,3 +280,128 @@ def test_facet_adapter_returns_pure_hierarchy_projection():
     assert set(params["non_current"]) == {"deleted", "archived", "superseded", "retracted", "expired", "cancelled", "revoked"}
     assert "record->'properties'" in sql
     assert OWNER not in sql
+
+
+def _facet_region_fixture(*, asset_status=Status.ACTIVE, evidence_ids=("e1",),
+                          assertion_status=RelationshipStatus.INFERRED.value):
+    asset = Asset(
+        id="asset-classified", owner_id=OWNER, name="Synthetic asset",
+        status=asset_status, egress_policy=EgressPolicy.SHAREABLE,
+    )
+    properties = node_properties(asset)
+    asset_row = {
+        "id": asset.id, "owner_id": OWNER, "node_type": "asset",
+        "revision": properties["revision"], "status": properties["status"],
+        "egress_policy": properties["egress_policy"], "payload_json": properties["payload_json"],
+        "has_successor": False,
+    }
+    facet_row = {
+        "id": "facet-1", "owner_id": OWNER, "node_type": "facet",
+        "revision": 1, "status": "active", "egress_policy": "shareable",
+        "payload_json": json.dumps({"id": "facet-1", "owner_id": OWNER,
+            "namespace": "topic", "value": "Food", "egress_policy": "shareable"}),
+        "has_successor": False,
+    }
+    assertion_row = {
+        "id": "classification-1", "owner_id": OWNER, "node_type": "relation_assertion",
+        "status": assertion_status, "egress_policy": "shareable", "has_successor": False,
+        "payload_json": json.dumps({
+            "id": "classification-1", "owner_id": OWNER, "status": assertion_status,
+            "predicate": "CLASSIFIED_AS", "source_id": asset.id, "target_id": "facet-1",
+            "source_kind": "asset", "target_kind": "facet", "evidence_ids": list(evidence_ids),
+            "egress_policy": "shareable",
+        }),
+    }
+    reader = FakeReader()
+    reader.facet_nodes = [facet_row, asset_row, assertion_row]
+    return reader
+
+
+def test_facet_region_omits_archived_asset_heads_even_when_classified():
+    reader = _facet_region_fixture(asset_status=Status.ARCHIVED)
+
+    result = PostgresGraphViewStore(reader).read_facet_region(OWNER, "facet-1", 0)
+
+    assert result == ()
+
+
+def test_facet_region_requires_current_validated_citation_lineage():
+    reader = _facet_region_fixture()
+    reader.citations[0]["source_current_edge_total"] = 2
+
+    result = PostgresGraphViewStore(reader).read_facet_region(OWNER, "facet-1", 0)
+
+    assert result == ()
+    assert any("WITH e AS" in sql for sql, _ in reader.calls)
+
+
+def test_facet_region_includes_shareable_asset_with_valid_evidence():
+    reader = _facet_region_fixture()
+
+    result = PostgresGraphViewStore(reader).read_facet_region(OWNER, "facet-1", 0)
+
+    assert len(result) == 1
+    assert result[0].entity.id == "asset-classified"
+    assert result[0].classification_evidence_ids == ("e1",)
+
+
+def test_facet_region_rejects_inferred_classification_without_evidence():
+    reader = _facet_region_fixture(evidence_ids=())
+
+    result = PostgresGraphViewStore(reader).read_facet_region(OWNER, "facet-1", 0)
+
+    assert result == ()
+
+
+def test_facet_region_passes_brief_hypothesis_proposal_without_external_evidence(monkeypatch):
+    idea = Idea(id="idea-brief-hypothesis", owner_id=OWNER, title="Synthetic idea",
+                status=Status.ACTIVE, egress_policy=EgressPolicy.SHAREABLE)
+    properties = node_properties(idea)
+    idea_row = {
+        "id": idea.id, "owner_id": OWNER, "node_type": "idea",
+        "revision": properties["revision"], "status": properties["status"],
+        "egress_policy": properties["egress_policy"], "payload_json": properties["payload_json"],
+        "has_successor": False,
+    }
+    assertion = RelationAssertion(
+        id="brief-hypothesis-classification", owner_id=OWNER,
+        source_id=idea.id, target_id="facet-1", source_kind=NodeType.IDEA,
+        target_kind=NodeType.FACET, predicate=RelationType.CLASSIFIED_AS,
+        assertion_family_id="brief-hypothesis-family", status=RelationshipStatus.PROPOSED,
+        basis=RelationAssertionBasis.BRIEF_HYPOTHESIS, egress_policy=EgressPolicy.SHAREABLE,
+        based_on_brief_id="brief-current",
+    )
+    assertion_properties = node_properties(assertion)
+    assertion_row = {
+        "id": assertion.id, "owner_id": OWNER, "node_type": "relation_assertion",
+        "status": assertion_properties["status"], "egress_policy": assertion_properties["egress_policy"],
+        "payload_json": assertion_properties["payload_json"], "has_successor": False,
+    }
+    reader = FakeReader()
+    reader.facet_nodes = [reader.facet_nodes[0], idea_row, assertion_row]
+    passed = {}
+
+    def capture_projection(facets, taxonomy, entities, classifications, **kwargs):
+        passed.update({
+            "facets": tuple(facets), "taxonomy": tuple(taxonomy),
+            "entities": tuple(entities), "classifications": tuple(classifications),
+            **kwargs,
+        })
+        return ()
+
+    monkeypatch.setattr(
+        "nebula.founder_graph_postgres_read.project_facet_region", capture_projection,
+    )
+
+    result = PostgresGraphViewStore(reader).read_facet_region(OWNER, "facet-1", 0)
+
+    assert result == ()
+    assert len(passed["classifications"]) == 1
+    classification = passed["classifications"][0]
+    assert classification.status == RelationshipStatus.PROPOSED.value
+    assert classification.evidence_ids == ()
+    assert not any("WITH e AS" in sql for sql, _ in reader.calls)
+    assert project_facet_region(
+        passed["facets"], passed["taxonomy"], passed["entities"], passed["classifications"],
+        owner_id=OWNER, root_facet_id="facet-1", max_facet_depth=0,
+    ) == ()

@@ -17,7 +17,8 @@ _HOME = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'node_type' node_type,
  FROM nebula_graph.read_nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
  WHERE p->>'owner_id'=%(owner_id)s AND p->>'node_type'=ANY(%(node_types)s) ORDER BY id"""
 _BRIEFS = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'idea_lineage_root_id' root_id,
- (p->>'revision')::integer revision,p->>'supersedes_id' supersedes_id,p->>'payload_json' payload_json
+ CASE WHEN p->>'revision' ~ '^[0-9]{1,9}$' THEN (p->>'revision')::integer END revision,
+ p->>'supersedes_id' supersedes_id,p->>'payload_json' payload_json
  FROM nebula_graph.read_nodes n CROSS JOIN LATERAL(SELECT n.record->'properties' p)x
  WHERE p->>'owner_id'=%(owner_id)s AND (n.record->'labels') ? 'IdeaBriefVersion'
  ORDER BY root_id,revision DESC LIMIT 501"""
@@ -100,7 +101,8 @@ _CITATIONS = """WITH e AS (SELECT element_id,record->'properties' p FROM nebula_
   AND sh.record->>'type'='HAS_SOURCE_REVISION'
  WHERE ef.source_element_id=e.element_id AND ef.record->>'type'='EVIDENCE_FROM')x ON true"""
 _FACET_NODES = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'node_type' node_type,
- (p->>'revision')::integer revision,p->>'status' status,p->>'egress_policy' egress_policy,
+ CASE WHEN p->>'revision' ~ '^[0-9]{1,9}$' THEN (p->>'revision')::integer END revision,
+ p->>'status' status,p->>'egress_policy' egress_policy,
  p->>'payload_json' payload_json,
  (p->>'node_type'=ANY(ARRAY['idea','asset']) AND EXISTS(
    SELECT 1 FROM nebula_graph.read_nodes s WHERE s.record->'properties'->>'owner_id'=%(owner_id)s
@@ -113,11 +115,6 @@ _FACET_NODES = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'node_type' nod
  WHERE p->>'owner_id'=%(owner_id)s
  AND p->>'node_type'=ANY(ARRAY['facet','idea','asset','relation_assertion'])
  AND (p->>'node_type'=ANY(ARRAY['idea','asset']) OR p->>'status' <> ALL(%(non_current)s)) ORDER BY id"""
-_ACTIVE_EVIDENCE = """SELECT record->'properties'->>'id' id FROM nebula_graph.read_nodes
- WHERE record->'properties'->>'owner_id'=%(owner_id)s AND record->'properties'->>'node_type'='evidence'
- AND record->'properties'->>'status' <> ALL(%(non_current)s)
- AND record->'properties'->>'egress_policy'='shareable'
- AND record->'properties'->>'id'=ANY(%(evidence_ids)s)"""
 _HOME_KINDS = ("idea", "asset", "owner_profile")
 _VISIBLE_KINDS = ("idea", "asset", "person", "organization", "owner_profile", "source", "research_material", "decision", "experiment", "instruction_artifact", "facet")
 _NON_CURRENT = ("deleted", "archived", "superseded", "retracted", "expired", "cancelled", "revoked")
@@ -214,9 +211,14 @@ class PostgresHomeStore:
         return {identity: citation for identity, rows in grouped.items() if len(rows) == 1
                 and (citation := _valid_citation(rows[0], owner)) is not None}
 
+    def read_citation_records(self, owner_id: str, evidence_ids: Sequence[str]):
+        """Return only validated public citation metadata, including stable IDs."""
+        return {k: {name: value[name] for name in ("url", "title", "source_id", "evidence_id")}
+                for k, value in self._citation_records(owner_id, evidence_ids).items()}
+
     def read_citations(self, owner_id: str, evidence_ids: Sequence[str]):
         return {k: {name: value[name] for name in ("url", "title")}
-                for k, value in self._citation_records(owner_id, evidence_ids).items()}
+                for k, value in self.read_citation_records(owner_id, evidence_ids).items()}
 
 
 class _HomeRows:
@@ -333,6 +335,8 @@ class PostgresGraphViewStore(PostgresHomeStore):
                     assets[identity] = asset
                     if row.get("has_successor") is True:
                         continue
+                    if asset.status.value in _NON_CURRENT:
+                        continue
                 except (TypeError, ValueError):
                     continue
             if kind == "facet":
@@ -343,6 +347,8 @@ class PostgresGraphViewStore(PostgresHomeStore):
                 and payload.get("predicate") == "CLASSIFIED_AS" and payload.get("status") in active:
                 refs = payload.get("evidence_ids", ())
                 if not isinstance(refs, (list, tuple)) or not all(isinstance(x, str) and x for x in refs):
+                    continue
+                if payload.get("status") != RelationshipStatus.PROPOSED.value and not refs:
                     continue
                 evidence_ids.update(refs)
                 source, target = payload.get("source_id"), payload.get("target_id")
@@ -358,8 +364,7 @@ class PostgresGraphViewStore(PostgresHomeStore):
                         if idea.status.value not in _NON_CURRENT and idea.id not in superseded)
         classes = [FacetClassification(owner, aliases.get(x.entity_id, x.entity_id), x.facet_id, x.status, x.evidence_ids) for x in classes]
         if evidence_ids:
-            valid = {r["id"] for r in _rows(self._fetch_rows, _ACTIVE_EVIDENCE, {
-                "owner_id": owner, "non_current": list(_NON_CURRENT), "evidence_ids": sorted(evidence_ids)})}
+            valid = set(PostgresHomeStore(self._fetch_rows).read_citation_records(owner, sorted(evidence_ids)))
             taxonomy = [x for x in taxonomy if all(e in valid for e in x.evidence_ids)]
             classes = [x for x in classes if all(e in valid for e in x.evidence_ids)]
         if facet_id not in {x.id for x in facets}:
