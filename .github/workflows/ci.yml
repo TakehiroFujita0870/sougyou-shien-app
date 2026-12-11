@@ -34,6 +34,7 @@ jobs:
           node --test scripts/cloud/migration-vault.test.mjs
           node --test scripts/cloud/graph-import.test.mjs
           node --test cloud/browser-auth.test.mjs
+          node --test cloud/backup-worker/test/backup-worker.test.mjs
       - name: PostgreSQL graph intake contracts
         run: node scripts/cloud/test-graph-store.mjs
       - name: PostgreSQL read query contracts
