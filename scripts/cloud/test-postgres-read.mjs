@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 
 const docker = process.env.NEBULA_DOCKER_CLI || 'docker';
@@ -8,8 +9,9 @@ const source = readFileSync(new URL('../../backend/nebula/founder_graph_postgres
 const statusSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_status.py', import.meta.url), 'utf8');
 const mcpSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_mcp_read.py', import.meta.url), 'utf8');
 const briefSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_brief_read.py', import.meta.url), 'utf8');
-const wanted = new Set(['_HOME', '_BRIEFS', '_GRAPH_NODES', '_GRAPH_EDGES', '_CITATIONS', '_FACET_NODES', 'OVERVIEW_SQL', 'JOB_COUNTS_SQL', '_FETCH_FAMILY', '_BRIEF_HISTORY']);
-const queries = new Map([...(source + '\n' + statusSource + '\n' + mcpSource + '\n' + briefSource).matchAll(/^([_A-Z]+)\s*=\s*"""([\s\S]*?)"""/gm)]
+const backupSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_backup.py', import.meta.url), 'utf8');
+const wanted = new Set(['_HOME', '_BRIEFS', '_GRAPH_NODES', '_GRAPH_EDGES', '_CITATIONS', '_FACET_NODES', 'OVERVIEW_SQL', 'JOB_COUNTS_SQL', '_FETCH_FAMILY', '_BRIEF_HISTORY', 'EXPORT_SQL']);
+const queries = new Map([...(source + '\n' + statusSource + '\n' + mcpSource + '\n' + briefSource + '\n' + backupSource).matchAll(/^([_A-Z]+)\s*=\s*"""([\s\S]*?)"""/gm)]
   .map(([, name, sql]) => [name, sql]));
 let started = false;
 let currentQuery = 'setup';
@@ -48,6 +50,9 @@ try {
   sql(readFileSync(new URL('./graph-reader.sql', import.meta.url), 'utf8'));
   sql(readFileSync(new URL('./graph-runtime.sql', import.meta.url), 'utf8'));
   sql(readFileSync(new URL('./graph-runtime.test.sql', import.meta.url), 'utf8'));
+  for (const file of ['graph-aggregate.sql', 'graph-runtime-integrity.sql', 'graph-backup-reader.sql']) {
+    sql(readFileSync(new URL('./' + file, import.meta.url), 'utf8'));
+  }
   const values = {
     owner_id: "'owner-mvp'",
     node_types: 'ARRAY[]::text[]',
@@ -178,7 +183,41 @@ try {
       WHERE id='sql-revision-overflow' AND revision IS NULL) THEN
       RAISE EXCEPTION 'Facet revision overflow must fail closed without SQL error'; END IF;
     END $contract$;`);
-  console.log('Postgres read SQL compile: PASS (' + wanted.size + ' queries; bounded nonempty Idea and Brief families checked)');
+  currentQuery = 'nonempty-backup-export';
+  sql(`INSERT INTO nebula_graph.import_chunks(id,kind,content_hash,bytes,records,applied)
+    VALUES('nodes-900007','nodes',repeat('7',64),1,1,true),('nodes-900008','nodes',repeat('8',64),1,1,true);
+    INSERT INTO nebula_graph.nodes(element_id,import_chunk_id,raw_line)
+    SELECT id,chunk,jsonb_build_object('element_id',id,'record_type','node','labels',jsonb_build_array('Source'),
+      'properties',jsonb_build_object('id',id,'owner_id',owner,'note','合成資料・改行は保持','egress_policy','local_only'))::text
+    FROM (VALUES('backup-owner','nodes-900007','owner-mvp'),('backup-foreign','nodes-900008','other-owner')) x(id,chunk,owner);
+    INSERT INTO nebula_graph.runtime_receipts(owner_id,idempotency_key,operation,fingerprint,receipt)
+    VALUES('owner-mvp','backup-owner-receipt','synthetic',repeat('a',64),'{}'),
+      ('other-owner','backup-foreign-receipt','synthetic',repeat('b',64),'{}');`);
+  let exportQuery = queries.get('EXPORT_SQL');
+  for (const [key, value] of Object.entries(values)) exportQuery = exportQuery.replaceAll('%(' + key + ')s', value);
+  const exportRows = readRows('SET ROLE nebula_graph_reader;\nSELECT row_to_json(export_rows)::text FROM (\n' + exportQuery + '\n) export_rows;')
+    .map(line => JSON.parse(line));
+  const exported = exportRows.map(row => JSON.parse(row.frame));
+  const records = exported.filter(frame => frame.type === 'record');
+  const trailer = exported.at(-1);
+  const digest = createHash('sha256').update(exportRows.filter(row => row.frame_order === 1).map(row => row.frame + '\n').join('')).digest('hex');
+  const tableCounts = {};
+  for (const record of records) tableCounts[record.table] = (tableCounts[record.table] ?? 0) + 1;
+  const backupChecks = {
+    envelope: exportRows[0]?.frame_order === 0 && exportRows.at(-1)?.frame_order === 2,
+    hash: trailer.records_sha256 === digest,
+    count: trailer.record_count === records.length,
+    tableCounts: JSON.stringify(Object.entries(tableCounts).sort()) === JSON.stringify(Object.entries(trailer.table_counts).sort()),
+    owner: !records.some(frame => JSON.stringify(frame).includes('other-owner') || JSON.stringify(frame).includes('backup-foreign')),
+    receipt: records.some(frame => frame.table === 'runtime_receipts' && frame.record.idempotency_key === 'backup-owner-receipt'),
+    unicode: records.some(frame => frame.table === 'nodes' && frame.record.raw_line.includes('合成資料')),
+    generatedColumns: !records.some(frame => ['nodes', 'relationships'].includes(frame.table) && 'record' in frame.record),
+  };
+  if (Object.values(backupChecks).some(passed => !passed)) {
+    currentQuery += ':' + Object.entries(backupChecks).filter(([, passed]) => !passed).map(([name]) => name).join(',');
+    throw new Error('backup owner/frame/hash contract failed');
+  }
+  console.log('Postgres read SQL compile: PASS (' + wanted.size + ' queries; bounded families and owner-only backup frames checked)');
 } catch {
   console.error('Postgres read SQL compile: FAIL (' + currentQuery + ')');
   process.exitCode = 1;
