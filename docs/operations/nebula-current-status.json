@@ -1,17 +1,23 @@
 {
-  "updated_at": "2026-12-11T14:00:28Z",
-  "baseline_main": "5a37edd47268",
+  "updated_at": "2026-12-11T15:05:45Z",
+  "baseline_main": "d73e4e514a93",
   "items": [
+    {
+      "id": "cloud_asset_write", "title": "クラウドでのアセット保存・編集・削除復元", "scope": "private-postgres-owner-asset-write-and-browser-edit",
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
+      "note": "既存のアセット保存判定を非公開Workerへ接続し、本人用Webから編集・削除・復元できる。通常ChatGPTの製品切替は未了。原本は変更せず、改訂・監査・再送記録を同じ取引で追記する。",
+      "evidence": [{"recorded_at": "2026-12-11T15:05:45Z", "scope": "private-postgres-owner-asset-write-and-browser-edit", "result": "passed", "reference": "PR #480/#483-#486。実クラウドで架空1件の追加・再送・編集・版競合拒否・削除・復元・再送を確認。本人ログインした実ブラウザーで復元→内容編集→保存→確認付き削除が成功し、通常一覧は元に戻した。CSS1280x720で横overflowなし、viewport解除済み。旧初期Assetの省略形式とSDK Request形式を修正し、共有Futureによる同時読取停止を除去。APIのhealth/home/processing同時読取200、整理状態は実DB値であり待ち0を意味整理完了と扱わない。Sonnet独立レビュー、隔離PG17、Python/Nodeの対象検査と全体CI成功。配備はprivate Worker55f48d12とgateway80184c23。"}]
+    },
     {
       "id": "cloud_browser_read", "title": "本人限定のクラウド画面読取", "scope": "owner-browser-cloud-home-graph-readonly",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
-      "note": "既存の本人GitHubログインでホーム・星空画面を開く読取経路を反映した。保存/編集・通常MCPの製品切替は別工程で未完了。",
+      "note": "既存の本人GitHubログインでホーム・星空画面を開く読取経路を反映した。アセット編集はcloud_asset_write、通常MCPの製品切替はcloud_product_cutoverを参照。",
       "evidence": [{"recorded_at": "2026-12-11T13:28:26Z", "scope": "owner-browser-cloud-home-graph-readonly", "result": "passed", "reference": "実ブラウザーで本人ログイン→ホーム読込→graph canvas描画→ホーム復帰→サービス画面を確認。ブラウザー既存90%倍率を寸法に換算したCSS viewport 1280x720で横overflowなし、画面遷移後の空白なし。PC起動停止操作なし、DB/APIは実health由来で稼働中、MCPは未接続表示。未認証home/graph APIは401、静的ファイル/入口はloginへ302、no-store。セッション9検査・gateway19検査・型検査、Sonnet独立レビュー成功。表示中の私的本文は検査ログへ出力せず、DOMの件数・状態・寸法のみ検査。viewportは解除済み。"}]
     },
     {
       "id": "cloud_private_read", "title": "クラウドDBから既存画面向けの読取", "scope": "private-postgres-owner-home-graph-read",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
-      "note": "既存のホーム・グラフ投影をPostgresへ接続した。private Python Workerで読取に成功。本人用ブラウザー認証・通常MCPの保存検索・Web画面の通し確認は別工程で未完了。",
+      "note": "既存のホーム・グラフ・概要・整理状態・削除済み一覧をPostgresへ接続した。本人用ブラウザー認証とWeb読取は成立。通常MCPの保存検索は製品切替の別工程。",
       "evidence": [
         {"recorded_at": "2026-12-11T13:06:05Z", "scope": "private-postgres-owner-home-graph-read", "result": "partial", "reference": "private Workerの実読取でhealth/home/graphが200。独立レビュー後に引用・ラベルを修正し既存投影を含む42検査成功。本人用Web経路はこの時点では未了。"},
         {"recorded_at": "2026-12-11T14:00:28Z", "scope": "private-postgres-owner-home-graph-read", "result": "passed", "reference": "本人の認証済みWeb APIで最新Workerのhomeが13案/26アセット、graphが123点/32構造関係/43意味関係、両方ready。overviewは非空のrecent10件とISO日時、processingは実状態、deleted-recordsは13件で成功。原文+runtime統合viewをreader roleで使い、9SQLとsnapshot権限契約を隔離PG17で検証。接続timeout10秒/SQL5秒、単一read-only REPEATABLE READ。ソースwheel hash照合後に配備。一時呼出Worker/token/source/configを撤去し404、private Worker直接URLも404。"}
@@ -32,7 +38,7 @@
     {
       "id": "cloud_product_cutover", "title": "通常データで使うクラウド版への切替", "scope": "production-cloud-mcp-api-ui-cutover",
       "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "クラウド上のChatGPT接続は架空メモ専用のまま。全量保全/原文取込と、本人用Webのホーム・星空読取は成立した。通常の保存・検索・管理処理と継続バックアップを含む製品切替は未完了。ローカルは停止し、Webは読取検証の段階。新しい承認待ちではない。",
+      "note": "クラウド上のChatGPT接続は架空メモ専用のまま。全量保全/原文取込、本人用Webのホーム・星空読取とアセット編集・削除復元は成立した。通常MCPの保存・検索・管理処理と継続バックアップを含む製品切替は未完了。ローカルは停止したまま。新しい承認待ちではない。",
       "evidence": [{"recorded_at": "2026-12-11T10:55:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "現行mainと移行契約監査。FastAPI/Python・Neo4j固有のwrite/read/job処理とloopback固定のUI接続層は未移植。暗号化保管を製品切替と混同しない。"}]
     },
     {
