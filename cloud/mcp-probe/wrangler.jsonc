@@ -9,7 +9,8 @@
   "preview_urls": false,
   "vars": {
     "MCP_RESOURCE": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/mcp",
-    "GITHUB_CALLBACK_URL": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback"
+    "GITHUB_CALLBACK_URL": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback",
+    "BROWSER_APP_ORIGIN": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev"
   },
   "kv_namespaces": [
     {
@@ -17,6 +18,17 @@
       "id": "58a5eadb88564101b9d9807a4e1ca7e0"
     }
   ],
+  "services": [
+    {
+      "binding": "DOMAIN_API",
+      "service": "nebula-domain-spike"
+    }
+  ],
+  "assets": {
+    "directory": "../../dist",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
   "dev": {
     "port": 8788
   },

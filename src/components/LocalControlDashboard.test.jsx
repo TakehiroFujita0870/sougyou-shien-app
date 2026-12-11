@@ -26,6 +26,15 @@ afterEach(async () => {
 });
 
 describe('LocalControlDashboard', () => {
+  it('does not offer PC lifecycle controls for a cloud service', async () => {
+    const view = await renderDashboard({ client: { getSnapshot: async () => ({
+      state: 'running', counts: { Idea: 0, Person: 0, Asset: 0, ReportVersion: 0 }, latest: [],
+      capabilities: { service_control: false },
+    }) } });
+    expect(view.textContent).not.toContain('Nebulaを停止');
+    expect(view.textContent).not.toContain('Nebulaを起動');
+    expect(view.querySelector('[data-dashboard-state="running"]')).not.toBeNull();
+  });
   it('renders accessible loading state and disables lifecycle actions while loading', async () => {
     let resolve;
     const client = { getSnapshot: () => new Promise((done) => { resolve = done; }) };

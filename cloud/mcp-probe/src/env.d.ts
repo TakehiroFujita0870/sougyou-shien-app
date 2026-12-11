@@ -9,6 +9,9 @@ declare global {
       GITHUB_CALLBACK_URL: string;
       GITHUB_CLIENT_ID: string;
       GITHUB_CLIENT_SECRET: string;
+      BROWSER_APP_ORIGIN: string;
+      DOMAIN_API: Fetcher;
+      ASSETS: Fetcher;
     }
   }
   interface Env extends Cloudflare.Env {}

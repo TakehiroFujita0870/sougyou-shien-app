@@ -4,6 +4,7 @@ import { safePublicCitationUrl } from './publicCitationUrl.js';
 export { LocalDashboardClientError } from './localDashboardClientError.js';
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const CLOUD_ORIGIN = 'https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev';
 const SERVICE_NAMES = ['database', 'api', 'tunnel'];
 const COUNT_MAP = {
   idea_records: 'Idea',
@@ -21,6 +22,9 @@ const KIND_MAP = {
 const ZERO_COUNTS = { Idea: 0, Person: 0, Asset: 0, ReportVersion: 0 };
 
 function assertLocalOrigin(location) {
+  if (location?.origin === CLOUD_ORIGIN && location.hostname === new URL(CLOUD_ORIGIN).hostname) {
+    return CLOUD_ORIGIN;
+  }
   if (!location || typeof location.origin !== 'string' || !LOCAL_HOSTS.has(location.hostname)) {
     throw new TypeError('Local dashboard client requires an exact localhost origin.');
   }
@@ -96,7 +100,7 @@ function defaultIdempotencyKey(cryptoImpl) {
   return cryptoImpl.randomUUID();
 }
 
-/** Create a same-origin browser client for the fixed local controller API. */
+/** Create a same-origin client for the fixed local or owner-only cloud API. */
 export function createLocalDashboardClient({
   fetchImpl = globalThis.fetch,
   location = globalThis.location,
@@ -194,7 +198,9 @@ export function createLocalDashboardClient({
         if (signal?.aborted || error?.name === 'AbortError') throw error;
       }
     }
-    return { state, services, counts: { ...ZERO_COUNTS }, latest: [], countBasis: 'stored_active_records', processing };
+    return { state, services, counts: { ...ZERO_COUNTS }, latest: [], countBasis: 'stored_active_records', processing,
+      ...(origin === CLOUD_ORIGIN ? { capabilities: { service_control: false } } : {}),
+    };
   }
 
   async function getHome({ signal } = {}) {
@@ -448,6 +454,7 @@ export function createLocalDashboardClient({
   }
 
   async function operate(action, { signal } = {}) {
+    if (origin === CLOUD_ORIGIN) throw new LocalDashboardClientError('error');
     const { csrfToken } = await readStatus(signal);
     const idempotencyKey = createIdempotencyKey();
     if (typeof idempotencyKey !== 'string' || !idempotencyKey.trim() || idempotencyKey.length > 128) {

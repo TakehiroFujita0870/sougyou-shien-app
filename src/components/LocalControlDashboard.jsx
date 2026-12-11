@@ -132,9 +132,9 @@ export function LocalControlDashboard({ client, onOpenGraph, serviceOnly = false
               <span className="block text-sm text-[var(--color-text-muted)]">{status.detail}</span>
             </p>
           </div>
-          <button ref={actionButtonRef} type="button" disabled={pending || state === 'loading' || state === 'error'} onClick={() => setConfirmation(action)} className={`min-h-11 rounded-xl border border-[var(--color-border-subtle)] px-4 py-2 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)] disabled:cursor-not-allowed disabled:opacity-50 ${action === 'stop' ? 'local-control__stop-button' : ''}`}>
+          {snapshot?.capabilities?.service_control !== false && <button ref={actionButtonRef} type="button" disabled={pending || state === 'loading' || state === 'error'} onClick={() => setConfirmation(action)} className={`min-h-11 rounded-xl border border-[var(--color-border-subtle)] px-4 py-2 font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-focus)] disabled:cursor-not-allowed disabled:opacity-50 ${action === 'stop' ? 'local-control__stop-button' : ''}`}>
             {pending ? '処理中…' : action === 'stop' ? 'Nebulaを停止' : 'Nebulaを起動'}
-          </button>
+          </button>}
         </section>
         {snapshot?.services && <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3" aria-label="サービスごとの状態">
           {Object.entries(SERVICE_LABELS).map(([name, label]) => <div key={name} data-service={name} className="flex items-center justify-between gap-3 border-b border-[var(--color-border-subtle)] px-2 py-2 text-sm">

@@ -26,7 +26,7 @@ Then: 欠落・意図しない共有変更がなく、件数・ID・原文hash�
 
 2026-12-11の復旧元はWSL `/home/hp/.local/share/nebula/migration/20261211-cloud/`と、本人ACLのWindows `C:\Users\hp\AppData\Local\Nebula\migration\20261211-cloud\`。鍵の値は記録せず、Windows側にも照合済みの第二コピーを保持する。クラウドは共用project内の非公開`nebula_migration`だけを追加し、通常の学習アプリ・Authには変更していない。7artifact/10part、11,256,102 bytesの固定した移行試験記録。全件のクラウド再読取・復号hashが一致し、一時転送口は無条件410へ閉鎖、専用roleのschema/table権限は`migration-vault-close.sql`のとおり撤去済み。転送tokenも除去した。基盤管理者自身の権限が消えたという意味ではない。native dumpの隔離load成功後、検査専用container/volume/networkは除去した。原本volumeは保持。これは独立した継続バックアップM-6の達成ではない。
 
-次はM-1の現行domain/read/write契約に沿う製品用Postgres表と原子的処理の移植を行い、保全済み全量を再取込する。続いてM-2/M-3、M-4/M-5、M-6、M-7/M-8の順に既存受入条件で確認する。旧ローカルMCPへ書かず、復旧が必要な場合は旧volumeを起動し、停止marker・task・dashboardを明示的に復帰させる。旧stop-intent helperはWindows PowerShellで権限例外になったため、今回の停止では同じowner/SYSTEM/AdministratorsのACLを確認したmarkerとtask無効化を直接使った。再開時にhelperの成功を推測しない。
+全量のPostgres取込は完了したため再取込しない。次は既存domain/read/write契約に沿う本人用API接続と、原文とは別に新規・後継版を追記する原子的な保存処理へ進む。続いてM-2/M-3、M-4/M-5、M-6、M-7/M-8の順に既存受入条件で確認する。旧ローカルMCPへ書かず、復旧が必要な場合は旧volumeを起動し、停止marker・task・dashboardを明示的に復帰させる。旧stop-intent helperはWindows PowerShellで権限例外になったため、今回の停止では同じowner/SYSTEM/AdministratorsのACLを確認したmarkerとtask無効化を直接使った。再開時にhelperの成功を推測しない。
 
 #### M-1の実行単位
 
@@ -39,6 +39,8 @@ When: M-1aの専用取込を完了し、別要求で全量hash・件数・FK・�
 Then: 元の全記録をPostgresで保持し、学習側と非公開境界を変えず、製品向けの検索投影と本人用APIへ接続できる状態になる。通常のクラウド利用はM-2以後の実証まで未完了とする。
 
 ADR補足: 全量の原文を保持する物理対応表を先に作り、typed projectionと原子的なdomain更新を重ねる。少数のIdea/Asset/Sourceだけを新形式へ変換して旧版・管理状態を失う案と、会話モデルへ全件を渡して移行する案は採用しない。
+
+M-1bの保存境界: Idea/Asset/Briefの後継IDは追加専用のruntime記録へ保存し、受領記録と監査を同じ取引で確定する。Source/ResearchCampaignは既存契約で同じIDの集約版が進むため、同じelement IDを保つ追加専用snapshotと現行版の読取overlayが別途必要。整理Jobもlease/state遷移を伴う専用の原子的処理を移植する。immutable node用の一意制約だけを全書込の完成と扱わない。書込はREAD COMMITTEDで所有者のDB取引lockを先に取り、改訂・元区画を含むID衝突・再送を検査する。読取は単一のread-only REPEATABLE READを使い分ける。
 
 M-1aの実行入口は`scripts/cloud/graph-store.sql`と`graph-import.mjs`。`prepare`が生成した非機密の`registry.sql`を管理接続で登録し、登録簿とconfigのID/kind/hash/byte数/件数を照合してから一時取込口で転送する。完了後はchunk単位の再読取に加えて、DB内の原文を要素ID/nameのC順で連結し直し元manifestの全ファイルhashと比較する。`graph-store-close.sql`と取込口410、token除去で経路を閉じる。原文を受け取る一時roleと、本人用の読取runtime roleを使い分ける。実行結果は現況一覧を参照する。
 
