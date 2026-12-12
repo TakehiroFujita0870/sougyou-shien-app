@@ -146,11 +146,14 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_catalog_uses_canonical_surface_definitions_and_only_supported_tools(self):
         result = await mcp_routes.route_mcp_request(self.request("GET", "/v1/founder-graph/mcp/tools"), object())
-        self.assertEqual([item["name"] for item in result.body["read"]], ["search", "fetch", "fetch_idea_brief"])
-        self.assertEqual([item["name"] for item in result.body["write"]], [
-            "capture_idea", "capture_source", "capture_asset", "append_claim", "capture_evidence", "save_idea_brief", "append_research_finding",
+        self.assertEqual([item["name"] for item in result.body["read"]], [
+            "search", "fetch", "fetch_idea_brief", "audit_graph", "propose_graph_cleanup",
         ])
-        self.assertIn("relation_candidate_manifest", result.body["write"][-1]["inputSchema"]["properties"])
+        self.assertEqual([item["name"] for item in result.body["write"]], [
+            "capture_idea", "capture_source", "capture_asset", "append_claim", "capture_evidence", "save_idea_brief", "append_research_finding", "apply_graph_cleanup",
+        ])
+        normal_brief = next(item for item in result.body["write"] if item["name"] == "save_idea_brief")
+        self.assertIn("relation_candidate_manifest", normal_brief["inputSchema"]["properties"])
         unsupported = {
             "save_researched_idea_brief", "create_research_campaign", "approve_research_campaign",
             "record_research_run", "submit_relation_candidates",
@@ -299,6 +302,26 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transactions, [True])
         self.assertEqual(len(self.brief_state.save_calls), 1)
 
+    async def test_nonempty_manifest_is_accepted_and_duplicate_evidence_rejected_before_save(self):
+        payload = self.brief_payload("brief-nonempty-manifest")
+        payload["relation_candidate_manifest"] = {"version": 1, "idea_id": "idea-route", "candidates": [{
+            "source_id": "idea-route", "target_id": "asset-route", "predicate": "REUSES",
+            "basis": "brief_hypothesis", "support": {"section_index": 0}, "evidence_ids": [],
+        }]}
+        with patch.object(mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer):
+            saved = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", payload,
+            ), object())
+        self.assertEqual(saved.status, 200)
+        self.assertEqual(len(self.brief_state.save_calls), 1)
+        before = len(self.transactions)
+        payload["relation_candidate_manifest"]["candidates"][0]["evidence_ids"] = ["evidence-a", "evidence-a"]
+        rejected = await mcp_routes.route_mcp_request(self.request(
+            "POST", "/v1/founder-graph/mcp/write/save_idea_brief", payload,
+        ), object())
+        self.assertEqual(rejected.status, 400)
+        self.assertEqual(len(self.transactions), before)
+
     async def test_malformed_manifest_is_rejected_before_any_write(self):
         malformed = self.brief_payload("brief-with-malformed-candidate")
         malformed["relation_candidate_manifest"] = {
@@ -349,6 +372,22 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
                 "POST", "/v1/founder-graph/mcp/read/search", {"query": "創業"},
             ), object())
         self.assertEqual((result.status, result.body), (503, {"code": "unavailable"}))
+
+    async def test_admin_routes_delegate_without_outer_transaction_and_keep_delete_permission_independent(self):
+        with patch.object(mcp_routes, "call_admin", new_callable=AsyncMock, return_value={"scope": "current_shareable_graph"}) as admin:
+            for tool in ("audit_graph", "propose_graph_cleanup"):
+                result = await mcp_routes.route_mcp_request(self.request(
+                    "POST", f"/v1/founder-graph/mcp/read/{tool}", {},
+                ), object())
+                self.assertEqual(result.status, 200)
+            admin.side_effect = mcp_routes.McpReadError("permission_denied", "private details")
+            denied = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/apply_graph_cleanup",
+                {"operations": [{"action": "archive", "node_id": "synthetic", "expected_revision": 0}],
+                 "snapshot_id": "snapshot", "idempotency_key": "cleanup", "dry_run": False},
+            ), object())
+            self.assertEqual((denied.status, denied.body), (403, {"code": "forbidden"}))
+        self.assertEqual(self.transactions, [])
 
     async def test_capture_tools_use_existing_surface_and_one_shared_write_cursor(self):
         adapters = []

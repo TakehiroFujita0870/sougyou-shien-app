@@ -54,6 +54,8 @@ jobs:
         run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-citation-write.py
       - name: PostgreSQL grounded relation transactions
         run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-relation-write.py
+      - name: PostgreSQL owner graph administration
+        run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-admin-read.py
       - name: Private Python Worker lock
         run: uv lock --check --project cloud/python-domain-spike
       - name: Private Python Worker routes

@@ -120,6 +120,10 @@ def retire(writes, identifier, revision, key, *, restore=False):
         else:
             raise ValueError("unsupported retirement")
         return asdict(receipt)
+    transaction = getattr(writes, "cleanup_transaction", None)
+    if gateway is None and callable(transaction):
+        with transaction():
+            return perform()
     if gateway is None:
         with writes._lock:
             return perform()

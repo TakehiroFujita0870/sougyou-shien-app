@@ -113,6 +113,9 @@ class GraphAdminSurface:
             raise McpReadError("cleanup_unavailable", "対象・版・権限を確認し、監査を取り直してください。") from None
 
     def _journal(self, key, fingerprint, result=None):
+        journal = getattr(self.writes, "write_cleanup_journal", None)
+        if callable(journal):
+            return journal(key, fingerprint, result)
         gateway = getattr(self.writes, "gateway", None)
         if gateway is None:
             old = self._memory_journal.get(key)

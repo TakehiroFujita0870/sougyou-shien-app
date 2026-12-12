@@ -38,6 +38,16 @@ automatically resumed. Processing rechecks the job under the owner lock, and
 does not infer new facts or report an empty queue as full graph coverage.
 These tasks run in Cloudflare and do not start a process on the owner's PC.
 
+Owner graph administration reuses the existing `audit_graph`,
+`propose_graph_cleanup` and `apply_graph_cleanup` contracts. Audit reads one
+consistent owner snapshot without the UI's display limit. Proposal/application
+reuses the existing candidate processor, revision checks and cleanup journal.
+Application defaults to dry-run; deletion additionally requires the independent
+server-owned `NEBULA_MCP_ALLOW_CLEANUP_DELETE=1` flag, which is disabled by
+default. Private graph content is never returned by the administrative surface.
+The synthetic PostgreSQL harness covers inventory beyond the UI limit,
+archive/restore and persistent replay without changing original records.
+
 The private `POST /backup/export` route is available only over a service binding
 with the fixed owner header. It exports the owner's original records, runtime
 changes, receipts, aggregate snapshots and import/schema metadata from a single
