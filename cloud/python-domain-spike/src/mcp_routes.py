@@ -17,8 +17,10 @@ from asset_routes import (
 )
 from nebula.founder_graph_mcp import McpReadError, McpReadSurface
 from nebula.founder_graph_mcp_write import McpWriteSurface
+from nebula.founder_graph_mcp_research import McpResearchCampaignSurface
 from nebula.founder_graph_neo4j_codec import json_value
 from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService
+from nebula.founder_graph_postgres_brief_write import PostgresIdeaBriefStore, PostgresIdeaBriefWriteService
 from nebula.founder_graph_postgres_brief_read import PostgresGraphBriefReadService
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
 from nebula.founder_graph_postgres_mcp_read import PostgresGraphReadPort
@@ -28,6 +30,7 @@ _PREFIX = "/v1/founder-graph/mcp/"
 MAX_MCP_HTTP_BODY_BYTES = 1024 * 1024
 _READ_TOOLS = frozenset({"fetch", "fetch_idea_brief"})
 _WRITE_TOOLS = frozenset({"capture_asset", "capture_idea", "capture_source"})
+_BRIEF_WRITE_TOOLS = frozenset({"save_idea_brief"})
 
 
 class _CatalogPort:
@@ -70,10 +73,24 @@ class _WriteComposition:
 def _definitions() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     reads = McpReadSurface(_CatalogPort()).tool_definitions()
     writes = McpWriteSurface(_CatalogPort()).tool_definitions()
+    # The canonical Brief definitions are exposed when a store is available.
+    # This marker is catalog-only; request handling constructs the real store
+    # inside its owner-bound write transaction.
+    briefs = McpResearchCampaignSurface(_CatalogPort(), brief_store=_CatalogPort()).tool_definitions()
     read_tools = [json_value(item) for item in reads if item.get("name") in _READ_TOOLS]
     write_tools = [json_value(item) for item in writes if item.get("name") in _WRITE_TOOLS]
-    if {item.get("name") for item in read_tools} != _READ_TOOLS or {item.get("name") for item in write_tools} != _WRITE_TOOLS:
+    brief_tools = [json_value(item) for item in briefs if item.get("name") in _BRIEF_WRITE_TOOLS]
+    if (
+        {item.get("name") for item in read_tools} != _READ_TOOLS
+        or {item.get("name") for item in write_tools} != _WRITE_TOOLS
+        or {item.get("name") for item in brief_tools} != _BRIEF_WRITE_TOOLS
+    ):
         raise RuntimeError("MCP tool definitions are incomplete")
+    brief_tools[0]["description"] += (
+        " このWorkerではrelation_candidate_manifest付き保存は未対応のため、"
+        "候補を含む要求は保存前にunavailableを返します。"
+    )
+    write_tools.extend(brief_tools)
     return read_tools, write_tools
 
 
@@ -105,6 +122,80 @@ def _http_bounded_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
     if result.get("type") == "array" and isinstance(result.get("items"), Mapping):
         result["items"] = _http_bounded_schema(result["items"])
     return result
+
+
+def _without_schema_composition(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate the canonical schema's const/union keywords for the HTTP validator."""
+    result: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in {"const", "oneOf", "anyOf"}:
+            continue
+        if key == "properties" and isinstance(value, Mapping):
+            result[key] = {
+                name: _without_schema_composition(child)
+                for name, child in value.items() if isinstance(child, Mapping)
+            }
+        elif key == "additionalProperties" and isinstance(value, Mapping):
+            result[key] = _without_schema_composition(value)
+        elif key == "items" and isinstance(value, Mapping):
+            result[key] = _without_schema_composition(value)
+        else:
+            result[key] = value
+    if "const" in schema:
+        result["enum"] = [schema["const"]]
+    if "type" not in result:
+        alternatives = schema.get("oneOf", schema.get("anyOf"))
+        if isinstance(alternatives, (list, tuple)) and alternatives:
+            types = {
+                item.get("type") for item in alternatives
+                if isinstance(item, Mapping) and isinstance(item.get("type"), str)
+            }
+            if len(types) == 1:
+                result["type"] = types.pop()
+    return result
+
+
+def _validate_http_schema(value: Any, schema: Mapping[str, Any], *, depth: int = 0) -> None:
+    """Validate canonical schemas while retaining composed-constraint behavior."""
+    if depth > 24:
+        raise InvalidRequest()
+    _validate_schema(value, _without_schema_composition(schema))
+    if "const" in schema:
+        constant = schema["const"]
+        if value != constant or type(value) is not type(constant):
+            raise InvalidRequest()
+    for keyword, exactly_one in (("oneOf", True), ("anyOf", False)):
+        alternatives = schema.get(keyword)
+        if alternatives is None:
+            continue
+        if not isinstance(alternatives, (list, tuple)) or not alternatives:
+            raise InvalidRequest()
+        matches = 0
+        for alternative in alternatives:
+            if not isinstance(alternative, Mapping):
+                raise InvalidRequest()
+            try:
+                _validate_http_schema(value, alternative, depth=depth + 1)
+            except InvalidRequest:
+                continue
+            matches += 1
+        if (exactly_one and matches != 1) or (not exactly_one and matches == 0):
+            raise InvalidRequest()
+    schema_type = schema.get("type")
+    if schema_type == "object" and isinstance(value, Mapping):
+        properties = schema.get("properties", {})
+        if isinstance(properties, Mapping):
+            for name, item in value.items():
+                child = properties.get(name)
+                if isinstance(child, Mapping):
+                    _validate_http_schema(item, child, depth=depth + 1)
+                elif isinstance(schema.get("additionalProperties"), Mapping):
+                    _validate_http_schema(item, schema["additionalProperties"], depth=depth + 1)
+    elif schema_type == "array" and isinstance(value, list):
+        item_schema = schema.get("items")
+        if isinstance(item_schema, Mapping):
+            for item in value:
+                _validate_http_schema(item, item_schema, depth=depth + 1)
 
 
 def _error(error: BaseException) -> RouteResponse:
@@ -142,7 +233,7 @@ async def _call_read(request: Any, env: Any, tool_name: str) -> RouteResponse:
         definition = next((item for item in definitions if item["name"] == tool_name), None)
         if definition is None:
             return RouteResponse({"code": "not_found"}, 404)
-        _validate_schema(payload, _http_bounded_schema(definition["inputSchema"]))
+        _validate_http_schema(payload, _http_bounded_schema(definition["inputSchema"]))
     except InvalidRequest:
         return RouteResponse({"code": "invalid_request"}, 400)
     except Exception:
@@ -171,19 +262,31 @@ async def _call_write(request: Any, env: Any, tool_name: str) -> RouteResponse:
         if definition is None:
             return RouteResponse({"code": "not_found"}, 404)
         payload = await _json_body(request, limit=MAX_MCP_HTTP_BODY_BYTES)
-        _validate_schema(payload, _http_bounded_schema(definition["inputSchema"]))
+        _validate_http_schema(payload, _http_bounded_schema(definition["inputSchema"]))
     except InvalidRequest:
         return RouteResponse({"code": "invalid_request"}, 400)
     except Exception:
         return RouteResponse({"code": "unavailable"}, 503)
+    if tool_name == "save_idea_brief" and "relation_candidate_manifest" in payload:
+        # The existing command parser accepts this optional field, but this
+        # Worker has no Postgres candidate processor/manifest persistence yet.
+        # Reject before opening a transaction so no Brief is saved without its
+        # requested candidate work.
+        return RouteResponse({"code": "unavailable"}, 503)
     try:
         async with database.cursor_transaction(env, write=True) as cursor:
             owner_id = database.OWNER_ID
-            writes = McpWriteSurface(_WriteComposition(
-                PostgresAssetWriteService(cursor, owner_id),
-                PostgresCaptureWriteService(cursor, owner_id),
-            ))
-            receipt = writes.call(tool_name, payload, owner_id=owner_id)
+            if tool_name == "save_idea_brief":
+                brief_writer = PostgresIdeaBriefWriteService(cursor, owner_id)
+                brief_store = PostgresIdeaBriefStore(brief_writer)
+                writes = McpResearchCampaignSurface(brief_writer, brief_store)
+                receipt = writes.call(tool_name, payload, owner_id=owner_id)
+            else:
+                writes = McpWriteSurface(_WriteComposition(
+                    PostgresAssetWriteService(cursor, owner_id),
+                    PostgresCaptureWriteService(cursor, owner_id),
+                ))
+                receipt = writes.call(tool_name, payload, owner_id=owner_id)
         return RouteResponse(json_value(receipt))
     except Exception as error:
         return _error(error)

@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import database
 import mcp_routes
-from nebula.founder_graph import AssetKind
+from nebula.founder_graph import AssetKind, EgressPolicy, Idea
 from nebula.founder_graph_read import NodeView
-from nebula.founder_graph_write import IdempotencyConflictError, WriteReceipt
+from nebula.founder_graph_write import IdempotencyConflictError, RevisionConflictError, WriteReceipt
 from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
 
@@ -42,10 +42,70 @@ class FakeCursor:
         return []
 
 
+class BriefState:
+    def __init__(self):
+        self.idea = Idea(
+            owner_id=OWNER, id="idea-route", title="Synthetic route Idea",
+            egress_policy=EgressPolicy.LOCAL_ONLY,
+        )
+        self.briefs = {}
+        self.receipts = {}
+        self.save_calls = []
+        self.adapters = []
+
+    def writer(self, cursor, owner_id):
+        writer = BriefWriter(self, cursor, owner_id)
+        self.adapters.append(writer)
+        return writer
+
+
+class BriefWriter:
+    def __init__(self, state, cursor, owner_id):
+        self.state = state
+        self.cursor = cursor
+        self.owner_id = owner_id
+
+    def get_write_receipt(self, key, *, operation=None):
+        receipt = self.state.receipts.get(key)
+        if receipt is not None and operation is not None and receipt.operation != operation:
+            raise IdempotencyConflictError("operation mismatch")
+        return receipt
+
+    def get_node(self, node_id):
+        return self.state.idea if node_id == self.state.idea.id else None
+
+    def get_idea_brief(self, brief_id):
+        return self.state.briefs.get(brief_id)
+
+    def get(self, brief_id):
+        return self.state.briefs.get(brief_id)
+
+    def get_latest_idea_brief(self, root_id):
+        history = [brief for brief in self.state.briefs.values() if brief.idea_lineage_root_id == root_id]
+        return max(history, key=lambda brief: brief.revision) if history else None
+
+    def latest(self, root_id):
+        return self.get_latest_idea_brief(root_id)
+
+    def save(self, brief, *, expected_latest_revision, idempotency_key, actor="local-owner"):
+        latest = self.get_latest_idea_brief(brief.idea_lineage_root_id)
+        actual = None if latest is None else latest.revision
+        if actual != expected_latest_revision:
+            raise RevisionConflictError("brief revision conflict")
+        receipt = WriteReceipt(
+            "save_idea_brief", brief.id, "idea_brief_version", brief.revision, idempotency_key,
+        )
+        self.state.save_calls.append((brief, expected_latest_revision, idempotency_key, actor))
+        self.state.briefs[brief.id] = brief
+        self.state.receipts[idempotency_key] = receipt
+        return receipt
+
+
 class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cursor = FakeCursor()
         self.transactions = []
+        self.brief_state = BriefState()
 
         @asynccontextmanager
         async def transaction(_env, *, write=False):
@@ -66,10 +126,155 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
             values.update({key.lower(): value for key, value in headers.items()})
         return FakeRequest(method, path, body, values)
 
+    @staticmethod
+    def brief_payload(key="brief-route", expected=0):
+        return {
+            "idea_id": "idea-route",
+            "expected_revision": expected,
+            "sections": [{"index": 0, "content": "Synthetic brief content"}],
+            "idempotency_key": key,
+        }
+
     async def test_catalog_uses_canonical_surface_definitions_and_only_supported_tools(self):
         result = await mcp_routes.route_mcp_request(self.request("GET", "/v1/founder-graph/mcp/tools"), object())
         self.assertEqual([item["name"] for item in result.body["read"]], ["fetch", "fetch_idea_brief"])
-        self.assertEqual([item["name"] for item in result.body["write"]], ["capture_idea", "capture_source", "capture_asset"])
+        self.assertEqual([item["name"] for item in result.body["write"]], [
+            "capture_idea", "capture_source", "capture_asset", "save_idea_brief",
+        ])
+        self.assertIn("relation_candidate_manifest", result.body["write"][-1]["inputSchema"]["properties"])
+        self.assertIn("unavailable", result.body["write"][-1]["description"])
+        unsupported = {
+            "save_researched_idea_brief", "create_research_campaign", "approve_research_campaign",
+            "record_research_run", "submit_relation_candidates",
+        }
+        self.assertFalse(unsupported.intersection({item["name"] for item in result.body["write"]}))
+        self.assertEqual(self.transactions, [])
+
+    async def test_normal_brief_save_uses_canonical_surface_and_shared_writer_transaction(self):
+        constructed = []
+
+        def writer_factory(cursor, owner_id):
+            writer = self.brief_state.writer(cursor, owner_id)
+            constructed.append((cursor, owner_id))
+            return writer
+
+        with patch.object(mcp_routes, "PostgresIdeaBriefWriteService", side_effect=writer_factory):
+            result = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", self.brief_payload(),
+            ), object())
+
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.body["operation"], "save_idea_brief")
+        self.assertEqual(result.body["target_type"], "idea_brief_version")
+        self.assertEqual(result.body["revision"], 1)
+        self.assertFalse(result.body["replayed"])
+        self.assertEqual(result.body["candidate_processing"]["state"], "pending")
+        self.assertEqual(self.transactions, [True])
+        self.assertEqual(constructed, [(self.cursor, OWNER)])
+        self.assertEqual(len(self.brief_state.save_calls), 1)
+        self.assertIs(self.brief_state.adapters[0].cursor, self.cursor)
+
+    async def test_normal_brief_save_retry_reuses_existing_receipt_without_a_second_append(self):
+        with patch.object(
+            mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer,
+        ):
+            first = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", self.brief_payload("brief-retry"),
+            ), object())
+            replay = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", self.brief_payload("brief-retry"),
+            ), object())
+
+        self.assertEqual(first.status, 200)
+        self.assertFalse(first.body["replayed"])
+        self.assertEqual(replay.status, 200)
+        self.assertTrue(replay.body["replayed"])
+        self.assertEqual(first.body["target_id"], replay.body["target_id"])
+        self.assertEqual(len(self.brief_state.save_calls), 1)
+        self.assertEqual(self.transactions, [True, True])
+
+    async def test_brief_revision_conflict_is_returned_as_conflict_without_append(self):
+        with patch.object(
+            mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer,
+        ):
+            first = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", self.brief_payload("brief-v1"),
+            ), object())
+            stale = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", self.brief_payload("brief-stale", expected=0),
+            ), object())
+
+        self.assertEqual(first.status, 200)
+        self.assertEqual((stale.status, stale.body), (409, {"code": "conflict"}))
+        self.assertEqual(len(self.brief_state.save_calls), 1)
+        self.assertEqual(self.transactions, [True, True])
+
+    async def test_brief_idempotency_key_conflict_does_not_append_changed_content(self):
+        with patch.object(
+            mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer,
+        ):
+            first = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", self.brief_payload("brief-same-key"),
+            ), object())
+            changed = self.brief_payload("brief-same-key")
+            changed["sections"] = [{"index": 0, "content": "Different synthetic content"}]
+            conflict = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", changed,
+            ), object())
+
+        self.assertEqual(first.status, 200)
+        self.assertEqual((conflict.status, conflict.body), (409, {"code": "conflict"}))
+        self.assertEqual(len(self.brief_state.save_calls), 1)
+        self.assertEqual(self.transactions, [True, True])
+
+    async def test_brief_owner_and_schema_fail_before_opening_write_transaction(self):
+        forbidden = await mcp_routes.route_mcp_request(self.request(
+            "POST", "/v1/founder-graph/mcp/write/save_idea_brief", self.brief_payload(), owner="another-owner",
+        ), object())
+        missing = self.brief_payload()
+        del missing["sections"]
+        invalid = await mcp_routes.route_mcp_request(self.request(
+            "POST", "/v1/founder-graph/mcp/write/save_idea_brief", missing,
+        ), object())
+        extra = await mcp_routes.route_mcp_request(self.request(
+            "POST", "/v1/founder-graph/mcp/write/save_idea_brief",
+            {**self.brief_payload(), "owner_id": "another-owner"},
+        ), object())
+
+        self.assertEqual((forbidden.status, forbidden.body), (403, {"code": "forbidden"}))
+        self.assertEqual((invalid.status, invalid.body), (400, {"code": "invalid_request"}))
+        self.assertEqual((extra.status, extra.body), (400, {"code": "invalid_request"}))
+        self.assertEqual(self.transactions, [])
+        self.assertEqual(self.brief_state.save_calls, [])
+
+    async def test_relation_candidate_manifest_is_explicitly_unavailable_before_any_write(self):
+        payload = self.brief_payload("brief-with-candidates")
+        payload["relation_candidate_manifest"] = {
+            "version": 1, "idea_id": "idea-route", "candidates": [],
+        }
+        with patch.object(mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer) as factory:
+            result = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/save_idea_brief", payload,
+            ), object())
+
+        self.assertEqual((result.status, result.body), (503, {"code": "unavailable"}))
+        self.assertEqual(self.transactions, [])
+        self.assertEqual(factory.call_count, 0)
+        self.assertEqual(self.brief_state.save_calls, [])
+
+        malformed = self.brief_payload("brief-with-malformed-candidate")
+        malformed["relation_candidate_manifest"] = {
+            "version": 1,
+            "idea_id": "idea-route",
+            "candidates": [{
+                "source_id": "idea-route", "target_id": "idea-route", "predicate": "supports",
+                "basis": "brief_hypothesis", "support": {}, "evidence_ids": [],
+            }],
+        }
+        rejected = await mcp_routes.route_mcp_request(self.request(
+            "POST", "/v1/founder-graph/mcp/write/save_idea_brief", malformed,
+        ), object())
+        self.assertEqual((rejected.status, rejected.body), (400, {"code": "invalid_request"}))
         self.assertEqual(self.transactions, [])
 
     async def test_catalog_requires_owner_and_correct_method_before_database(self):
