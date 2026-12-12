@@ -7,14 +7,19 @@ a no-op recorder. Private `/home` and `/graph` read the approved owner database
 through Hyperdrive using the existing projections; `/health` runs `SELECT 1`.
 The read routes never mutate records. Owner-bound Asset editing and archive /
 restore use the separate `HYPERDRIVE_WRITE` binding and existing domain command
-engine in one READ COMMITTED transaction. The private MCP catalog advertises
+engine in one READ COMMITTED transaction.
+Idea title/description editing and archive/restore also use this transaction
+boundary through `/ideas/{id}` and `/records/idea/{id}/{action}`. Initial Idea
+revision zero is valid. These routes never change sharing policy or overwrite
+Markdown Briefs, and the public gateway applies the same session/CSRF checks.
+The private MCP catalog advertises
 the implemented read, capture, and normal `save_idea_brief` tools. The Brief
 save uses the existing command and append-only Postgres writer; its response
 reports candidate processing as pending. A request containing
 `relation_candidate_manifest` returns `unavailable` before opening a write
 transaction because this Worker does not yet persist or process that manifest.
-Campaign/Run/admin tools, `save_researched_idea_brief`, search, and report
-writes remain unadvertised. Full candidate processing integration is still
+Campaign/Run/admin tools, `save_researched_idea_brief`, and search remain
+unadvertised. Full candidate processing integration is still
 required before the MCP cutover is complete. General MCP input is bounded to
 1 MiB; Asset UI input remains 32 KiB. No route has a public deployment URL.
 The gateway must authenticate the owner and apply its browser CSRF check before
@@ -53,7 +58,9 @@ The Postgres search adapter is not advertised yet. Its async caller must inject
 `lexical.japanese_lexical_query` to preserve the accepted Japanese word-union
 query, rather than treating a Japanese sentence as one quoted phrase. `/spike`
 reports `lexical_api_smoke` for a fixed synthetic query, without AI or DB access;
-verify it in the actual Python Worker before activation. Index population and
+ICU dictionaries may place word boundaries differently from Node, so this smoke
+checks useful words rather than exact segmentation. Verify it in the actual
+Python Worker before activation. Index population and
 real Cloudflare inference remain gated by the owner's external-inference scope
 decision. The isolated SQL harness uses synthetic data only:
 `node scripts/cloud/test-postgres-search.mjs` from the repository root.
