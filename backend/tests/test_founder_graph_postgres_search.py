@@ -1,0 +1,307 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+
+import pytest
+
+from nebula.founder_graph import (
+    EgressPolicy,
+    Idea,
+    NodeType,
+    RelationType,
+    Relationship,
+    Status,
+)
+from nebula.founder_graph_neo4j_codec import node_properties
+from nebula.founder_graph_postgres_search import (
+    PostgresGraphSearchPort,
+    _FETCH_FAMILY,
+    _READ_ASSERTION_FAMILIES,
+    _READ_NEIGHBORHOOD_EDGES,
+    _READ_NODE_FAMILIES,
+    _READ_NODE_ROWS,
+    _SEARCH_CANDIDATES,
+    public_search_hash,
+    public_search_text,
+)
+from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError, GraphReadUnavailableError
+
+
+OWNER = "owner-search-fixture"
+
+
+def test_runtime_can_inject_the_accepted_japanese_word_query_before_sql():
+    calls = []
+    def fetch(sql, params):
+        calls.append((sql, params))
+        return ()
+    port = PostgresGraphSearchPort(fetch, owner_id=OWNER,
+        query_tokenizer=lambda query: '"福島" OR "小さく" OR "創業"')
+    prepared = port.prepare_search("福島で小さく創業したい", owner_id=OWNER, embedding=[0.0] * 1024)
+    assert prepared.page.hits == ()
+    assert calls[0][1]["query"] == '"福島" OR "小さく" OR "創業"'
+
+
+def _stored_node(node: Idea, element_id: str | None = None) -> dict:
+    identity = element_id or f"archive:{node.id}"
+    return {
+        "element_id": identity,
+        "record": {
+            "element_id": identity,
+            "record_type": "node",
+            "labels": ["Idea"],
+            "properties": node_properties(node),
+        },
+    }
+
+
+def _fetch_family_row(node: Idea, element_id: str) -> dict:
+    properties = node_properties(node)
+    return {
+        "element_id": element_id,
+        "labels": ["Idea"],
+        "id": properties["id"],
+        "owner_id": properties["owner_id"],
+        "node_type": properties["node_type"],
+        "status": properties["status"],
+        "revision": properties["revision"],
+        "supersedes_id": properties.get("supersedes_id"),
+        "egress_policy": properties["egress_policy"],
+        "payload_json": properties["payload_json"],
+        "depth": 0,
+    }
+
+
+def _stored_edge(source: Idea, target: Idea) -> dict:
+    element_id = f"archive:edge:{source.id}:{target.id}"
+    return {
+        "edge_element_id": element_id,
+        "source_element_id": f"archive:{source.id}",
+        "target_element_id": f"archive:{target.id}",
+        "edge_record": {
+            "element_id": element_id,
+            "record_type": "relationship",
+            "type": RelationType.DERIVED_FROM.value,
+            "start_node_element_id": f"archive:{source.id}",
+            "end_node_element_id": f"archive:{target.id}",
+            "properties": {
+                "id": element_id,
+                "owner_id": OWNER,
+                "status": "proposed",
+                "confidence": 0.8,
+                "evidence_ids_json": "[]",
+                "expires_at": None,
+            },
+        },
+        "source_record": _stored_node(source)["record"],
+        "target_record": _stored_node(target)["record"],
+    }
+
+
+class _SyntheticTransaction:
+    def __init__(self, nodes: tuple[Idea, ...], edges: tuple[dict, ...], seed_id: str):
+        self.nodes = {node.id: node for node in nodes}
+        self.rows = {node.id: _stored_node(node) for node in nodes}
+        self.edges = edges
+        self.seed_id = seed_id
+        self.candidate_rows: list[dict] = []
+        self.calls: list[tuple[str, dict]] = []
+        self.port = PostgresGraphSearchPort(self.fetch, owner_id=OWNER)
+        seed_view = self.port._fetcher.fetch(seed_id, owner_id=OWNER)
+        search_text = public_search_text(seed_view)
+        self.candidate_rows.append({
+            "owner_id": OWNER,
+            "element_id": f"archive:{seed_id}",
+            "node_id": seed_id,
+            "node_type": seed_view.node_type,
+            "search_text": search_text,
+            "document_hash": public_search_hash(seed_view),
+            "egress_policy": EgressPolicy.SHAREABLE.value,
+            "is_current": True,
+            "deleted": False,
+            "model_id": "@cf/baai/bge-m3",
+            "score": 0.03,
+        })
+
+    def fetch(self, sql: str, params: Mapping[str, object]):
+        parameters = dict(params)
+        self.calls.append((sql, parameters))
+        if sql == _SEARCH_CANDIDATES:
+            return list(self.candidate_rows)
+        if sql == _FETCH_FAMILY:
+            node = self.nodes.get(parameters["node_id"])
+            return [] if node is None else [_fetch_family_row(node, self.rows[node.id]["element_id"])]
+        if sql == _READ_NODE_ROWS:
+            return [self.rows[node_id] for node_id in parameters["node_ids"] if node_id in self.rows]
+        if sql == _READ_NODE_FAMILIES:
+            return [
+                {**self.rows[node_id], "depth": 0}
+                for node_id in parameters["node_ids"] if node_id in self.rows
+            ]
+        if sql == _READ_NEIGHBORHOOD_EDGES:
+            requested = set(parameters["node_ids"])
+            return [
+                edge for edge in self.edges
+                if edge["source_record"]["properties"]["id"] in requested
+                or edge["target_record"]["properties"]["id"] in requested
+            ]
+        if sql == _READ_ASSERTION_FAMILIES:
+            return []
+        raise AssertionError(f"unexpected synthetic SQL: {sql[:80]}")
+
+
+def _nodes() -> tuple[Idea, Idea, Idea]:
+    return (
+        Idea(owner_id=OWNER, id="seed", title="Founder seed", egress_policy=EgressPolicy.SHAREABLE),
+        Idea(owner_id=OWNER, id="middle", title="Bridge idea", egress_policy=EgressPolicy.SHAREABLE),
+        Idea(owner_id=OWNER, id="leaf", title="Related idea", egress_policy=EgressPolicy.SHAREABLE),
+    )
+
+
+def test_prepare_expands_hybrid_seed_with_the_shared_two_hop_projection() -> None:
+    nodes = _nodes()
+    edges = (_stored_edge(nodes[0], nodes[1]), _stored_edge(nodes[1], nodes[2]))
+    tx = _SyntheticTransaction(nodes, edges, nodes[0].id)
+    prepared = tx.port.prepare_search(
+        "Founder seed", owner_id=OWNER, embedding=[0.0] * 1024, limit=10,
+    )
+
+    assert [hit.node.id for hit in prepared.page.hits] == ["seed", "middle", "leaf"]
+    assert prepared.page.hits[1].path == ("seed", RelationType.DERIVED_FROM.value, "middle")
+    assert prepared.page.hits[2].path == (
+        "seed", RelationType.DERIVED_FROM.value, "middle",
+        RelationType.DERIVED_FROM.value, "leaf",
+    )
+    assert [step.to_id for step in prepared.page.hits[2].relation_path] == ["middle", "leaf"]
+    assert all("owner_id" not in context and "egress_policy" not in context for context in prepared.rerank_contexts)
+    assert all("provenance" not in context for context in prepared.rerank_contexts)
+    candidate_call = next(params for sql, params in tx.calls if "search_candidates" in sql)
+    assert candidate_call["owner_id"] == OWNER
+    assert candidate_call["query"] == '"Founder" OR "seed"'
+    assert tx.calls and all("%(owner_id)s" in sql or "search_candidates" in sql for sql, _ in tx.calls)
+
+
+def test_foreign_structural_edge_is_rejected_but_canonical_legacy_edge_is_allowed() -> None:
+    nodes = _nodes()[:2]
+    edge = _stored_edge(nodes[0], nodes[1])
+    edge["edge_record"]["type"] = "HAS_CHUNK"
+    edge["edge_record"]["properties"]["owner_id"] = "another-owner"
+    foreign_tx = _SyntheticTransaction(nodes, (edge,), nodes[0].id)
+    candidates = foreign_tx.port._validated_candidates(foreign_tx.candidate_rows, OWNER)
+
+    foreign_snapshot, foreign_views, _ = foreign_tx.port._hydrate_snapshot(candidates, OWNER)
+
+    assert foreign_snapshot.structural_edges == ()
+    assert nodes[1].id not in foreign_views
+
+    legacy_edge = _stored_edge(nodes[0], nodes[1])
+    legacy_edge["edge_record"]["type"] = "HAS_CHUNK"
+    legacy_edge["edge_record"]["properties"].pop("owner_id")
+    legacy_tx = _SyntheticTransaction(nodes, (legacy_edge,), nodes[0].id)
+    legacy_candidates = legacy_tx.port._validated_candidates(legacy_tx.candidate_rows, OWNER)
+    legacy_snapshot, _legacy_views, _ = legacy_tx.port._hydrate_snapshot(legacy_candidates, OWNER)
+
+    assert legacy_snapshot.structural_edges == (("seed", "HAS_CHUNK", "middle"),)
+
+
+def test_foreign_semantic_edge_does_not_traverse_to_its_target() -> None:
+    nodes = _nodes()[:2]
+    edge = _stored_edge(nodes[0], nodes[1])
+    edge["edge_record"]["properties"]["owner_id"] = "another-owner"
+    tx = _SyntheticTransaction(nodes, (edge,), nodes[0].id)
+    candidates = tx.port._validated_candidates(tx.candidate_rows, OWNER)
+
+    _snapshot, node_views, _ = tx.port._hydrate_snapshot(candidates, OWNER)
+
+    assert set(node_views) == {nodes[0].id}
+    node_reads = [params["node_ids"] for sql, params in tx.calls if sql == _READ_NODE_ROWS]
+    assert all(nodes[1].id not in ids for ids in node_reads)
+
+
+def test_finish_search_discards_rerank_if_current_projection_changed() -> None:
+    original = _nodes()[0]
+    tx = _SyntheticTransaction((original,), (), original.id)
+    prepared = tx.port.prepare_search("Founder", owner_id=OWNER, embedding=[0.0] * 1024)
+    tx.nodes[original.id] = Idea(
+        owner_id=OWNER, id=original.id, title="Changed after prepare",
+        egress_policy=EgressPolicy.SHAREABLE,
+    )
+    tx.rows[original.id] = _stored_node(tx.nodes[original.id])
+
+    result = tx.port.finish_search(prepared, rerank_scores=[100.0])
+
+    assert result.hits == ()
+    assert result.next_cursor is None
+
+
+def test_private_candidate_projection_is_never_prepared_for_reranking() -> None:
+    private = Idea(
+        owner_id=OWNER, id="private", title="synthetic private material",
+        egress_policy=EgressPolicy.LOCAL_ONLY,
+    )
+    tx = _SyntheticTransaction.__new__(_SyntheticTransaction)
+    tx.nodes = {private.id: private}
+    tx.rows = {private.id: _stored_node(private)}
+    tx.edges = ()
+    tx.seed_id = private.id
+    tx.calls = []
+    tx.port = PostgresGraphSearchPort(tx.fetch, owner_id=OWNER)
+    tx.candidate_rows = [{
+        "owner_id": OWNER, "element_id": f"archive:{private.id}", "node_id": private.id,
+        "node_type": NodeType.IDEA.value, "search_text": private.title,
+        "document_hash": hashlib.sha256(private.title.encode()).hexdigest(),
+        "egress_policy": EgressPolicy.SHAREABLE.value, "is_current": True,
+        "deleted": False, "model_id": "@cf/baai/bge-m3", "score": 0.03,
+    }]
+
+    prepared = tx.port.prepare_search("private", owner_id=OWNER, embedding=[0.0] * 1024)
+
+    assert prepared.page.hits == ()
+    assert prepared.rerank_contexts == ()
+    assert all("synthetic private material" not in context for context in prepared.rerank_contexts)
+
+
+def test_invalid_owner_embedding_and_candidate_metadata_fail_closed() -> None:
+    tx = _SyntheticTransaction((_nodes()[0],), (), "seed")
+    with pytest.raises(GraphReadNotFoundError):
+        tx.port.prepare_search("query", owner_id="other-owner", embedding=[0.0] * 1024)
+    with pytest.raises(GraphReadError):
+        tx.port.prepare_search("query", owner_id=OWNER, embedding=[float("nan")] * 1024)
+
+    tx.candidate_rows[0] = {**tx.candidate_rows[0], "score": 0.0}
+    with pytest.raises(GraphReadUnavailableError):
+        tx.port.prepare_search("query", owner_id=OWNER, embedding=[0.0] * 1024)
+
+
+def test_sync_search_rejects_wrong_owner_and_malformed_query_before_model_or_database() -> None:
+    class CountingModels:
+        def __init__(self):
+            self.embed_calls = []
+            self.rerank_calls = []
+
+        def embed_query(self, text):
+            self.embed_calls.append(text)
+            return [0.0] * 1024
+
+        def rerank(self, query, candidates):
+            self.rerank_calls.append((query, tuple(candidates)))
+            return []
+
+    models = CountingModels()
+    database_calls = []
+
+    def fetch(sql, params):
+        database_calls.append((sql, params))
+        return ()
+
+    port = PostgresGraphSearchPort(fetch, owner_id=OWNER, search_models=models)
+    with pytest.raises(GraphReadNotFoundError):
+        port.search("query", owner_id="another-owner")
+    with pytest.raises(GraphReadError):
+        port.search("   ", owner_id=OWNER)
+
+    assert models.embed_calls == []
+    assert models.rerank_calls == []
+    assert database_calls == []

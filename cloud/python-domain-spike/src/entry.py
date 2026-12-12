@@ -101,11 +101,18 @@ class Default(WorkerEntrypoint):
 
         reads = SyntheticReadPort()
         result = McpReadSurface(reads).call("search", {"query": "synthetic spike"}, owner_id=OWNER_ID)
+        lexical_api_smoke = False
+        try:
+            from lexical import japanese_lexical_query
+            lexical_api_smoke = japanese_lexical_query("福島で小さく創業したい") == '"福島" OR "小さく" OR "創業"'
+        except Exception:
+            pass
         return Response.json({
             "asset_validated": True,
             "asset_kind": writes.asset.kind.value,
             "persisted": False,
             "rlock_api_smoke": rlock_api_smoke,
+            "lexical_api_smoke": lexical_api_smoke,
             "read_query": reads.query,
             "read_results": len(result["results"]),
             "write_tool_count": len(definitions),
