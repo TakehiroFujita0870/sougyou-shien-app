@@ -24,6 +24,7 @@ from nebula.founder_graph_job_store import (
     JobConflictError,
     JobLeaseError,
     JobState,
+    JobStoreError,
 )
 from nebula.founder_graph_postgres_job_store import PostgresFounderGraphJobStore
 from nebula.founder_graph_postgres_write_common import runtime_node_record
@@ -116,9 +117,14 @@ def seed_jobs(cursor, *records):
         )
 
 
-def candidate_manifest(brief_id: str, idea_id: str):
+def candidate_manifest(
+    brief_id: str,
+    idea_id: str,
+    *,
+    candidate_id: str = "synthetic-candidate-1",
+):
     candidate = SimpleNamespace(
-        candidate_id="synthetic-candidate-1",
+        candidate_id=candidate_id,
         assertion=SimpleNamespace(
             source_id=idea_id,
             source_kind="idea",
@@ -158,6 +164,17 @@ def read_job(cursor, job_id: str):
         raise AssertionError("expected one synthetic GraphJob")
     raw = rows[0][0]
     return json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+
+
+def job_snapshot_count(cursor, job_id: str) -> int:
+    cursor.execute(
+        "SELECT count(*) FROM nebula_graph.aggregate_snapshots s "
+        "JOIN nebula_graph.base_nodes b ON b.element_id=s.element_id "
+        "WHERE b.record->'properties'->>'owner_id'=%s "
+        "AND b.record->'properties'->>'id'=%s",
+        (OWNER, job_id),
+    )
+    return cursor.fetchone()[0]
 
 
 def connect_store(port: int):
@@ -226,6 +243,8 @@ def main():
             job_record("job-terminal", max_attempts=1),
             job_record("job-expiry", max_attempts=2),
             job_record("job-manifest"),
+            job_record("job-stage-race"),
+            job_record("job-stage-rollback"),
             job_record("inspection-future", available_at=NOW + timedelta(days=1)),
             job_record(
                 "inspection-live",
@@ -243,8 +262,9 @@ def main():
         if (
             {job.brief_id for job in inspected} != {
                 "job-competing", "job-terminal", "job-expiry", "job-manifest",
+                "job-stage-race", "job-stage-rollback",
             }
-            or tracked_cursor.last_fetch_count != 4
+            or tracked_cursor.last_fetch_count != 6
             or "limit %s" not in tracked_cursor.last_sql
             or "p->>'state'='failed'" not in tracked_cursor.last_sql
             or "p->>'state'='leased'" not in tracked_cursor.last_sql
@@ -296,6 +316,16 @@ def main():
         if cursor.fetchone()[0] != 1:
             raise AssertionError("competing claims appended an unexpected number of snapshots")
         connection.commit()
+        stage = "staging refuses an already leased job"
+        try:
+            store.stage_candidate_manifest(
+                job_id,
+                candidate_manifest("job-competing", "idea-job-competing"),
+                now=NOW,
+            )
+            raise AssertionError("candidate staging replaced an active lease")
+        except JobLeaseError:
+            connection.rollback()
 
         stage = "terminal job claim"
         terminal_id = FounderGraphJobStore.job_id_for(OWNER, "job-terminal")
@@ -307,6 +337,16 @@ def main():
         connection.commit()
         if terminal.state is not JobState.FAILED:
             raise AssertionError("last allowed attempt did not become terminal failed")
+        stage = "staging refuses a terminal job"
+        try:
+            store.stage_candidate_manifest(
+                terminal_id,
+                candidate_manifest("job-terminal", "idea-job-terminal"),
+                now=NOW,
+            )
+            raise AssertionError("candidate staging reopened a terminal job")
+        except JobLeaseError:
+            connection.rollback()
         stage = "terminal stale-token rejection"
         try:
             store.complete(terminal_id, "synthetic-stale-token", now=NOW + timedelta(seconds=1))
@@ -345,26 +385,141 @@ def main():
             raise AssertionError("expired exhausted lease did not become terminal")
         connection.commit()
 
-        stage = "candidate manifest replay, conflict, and retry"
+        stage = "candidate staging rollback"
+        rollback_stage_id = FounderGraphJobStore.job_id_for(OWNER, "job-stage-rollback")
+        staged_rollback = store.stage_candidate_manifest(
+            rollback_stage_id,
+            candidate_manifest("job-stage-rollback", "idea-job-stage-rollback"),
+            now=NOW,
+        )
+        if staged_rollback.attempt_count != 0 or not staged_rollback.candidate_payload_persisted:
+            raise AssertionError("staging changed the execution attempt or omitted its payload")
+        connection.rollback()
+        rolled_back_stage = store.get(rollback_stage_id)
+        if (
+            rolled_back_stage is None
+            or rolled_back_stage.state is not JobState.PENDING
+            or rolled_back_stage.attempt_count != 0
+            or rolled_back_stage.candidate_payload_persisted
+            or job_snapshot_count(cursor, rollback_stage_id) != 0
+        ):
+            raise AssertionError("rolled-back staging left a candidate payload or snapshot")
+        connection.commit()
+
+        stage = "competing candidate staging CAS"
+        race_stage_id = FounderGraphJobStore.job_id_for(OWNER, "job-stage-race")
+        stage_barrier = Barrier(3)
+
+        def competing_stage(candidate_id: str):
+            other_connection, other_cursor, other_store = connect_store(port)
+            try:
+                stage_barrier.wait(timeout=10)
+                result = other_store.stage_candidate_manifest(
+                    race_stage_id,
+                    candidate_manifest(
+                        "job-stage-race", "idea-job-stage-race", candidate_id=candidate_id,
+                    ),
+                    now=NOW,
+                )
+                other_connection.commit()
+                return "saved", result.candidate_ids
+            except JobConflictError:
+                other_connection.rollback()
+                return "conflict", None
+            except Exception:
+                other_connection.rollback()
+                raise
+            finally:
+                other_connection.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [
+                pool.submit(competing_stage, "synthetic-stage-candidate-a"),
+                pool.submit(competing_stage, "synthetic-stage-candidate-b"),
+            ]
+            stage_barrier.wait(timeout=10)
+            stage_outcomes = [future.result(timeout=20) for future in futures]
+        if sorted(outcome for outcome, _candidate_ids in stage_outcomes) != ["conflict", "saved"]:
+            raise AssertionError("competing staged manifests did not produce one winner and one conflict")
+        raced = store.get(race_stage_id)
+        if (
+            raced is None
+            or raced.state is not JobState.PENDING
+            or raced.attempt_count != 0
+            or not raced.candidate_payload_persisted
+            or job_snapshot_count(cursor, race_stage_id) != 1
+        ):
+            raise AssertionError("candidate staging CAS consumed an attempt or appended multiple snapshots")
+        raced_raw = json.dumps(read_job(cursor, race_stage_id), ensure_ascii=False)
+        if "synthetic private quote text" in raced_raw:
+            raise AssertionError("staging copied quote text into durable storage")
+        connection.commit()
+
+        stage = "candidate manifest staging replay, conflict, and retry"
         manifest_id = FounderGraphJobStore.job_id_for(OWNER, "job-manifest")
+        manifest = candidate_manifest("job-manifest", "idea-job-manifest")
+        staged = store.stage_candidate_manifest(manifest_id, manifest, now=NOW)
+        if (
+            staged.state is not JobState.PENDING
+            or staged.attempt_count != 0
+            or staged.lease_token is not None
+            or not staged.candidate_payload_persisted
+        ):
+            raise AssertionError("candidate preparation claimed or consumed a job attempt")
+        connection.commit()
+        stage_count = job_snapshot_count(cursor, manifest_id)
+        replay_stage = store.stage_candidate_manifest(manifest_id, manifest, now=NOW + timedelta(seconds=1))
+        connection.commit()
+        if replay_stage != staged or job_snapshot_count(cursor, manifest_id) != stage_count:
+            raise AssertionError("same prepared candidate manifest appended another snapshot")
+        too_many = candidate_manifest("job-manifest", "idea-job-manifest")
+        too_many.candidates = tuple(
+            candidate_manifest(
+                "job-manifest", "idea-job-manifest", candidate_id=f"synthetic-candidate-{index:02d}",
+            ).candidates[0]
+            for index in range(65)
+        )
+        try:
+            store.stage_candidate_manifest(manifest_id, too_many, now=NOW)
+            raise AssertionError("candidate staging accepted more than 64 candidates")
+        except JobStoreError as error:
+            if "between 0 and 64" not in str(error):
+                raise
+            connection.rollback()
+        bad_hash = candidate_manifest("job-manifest", "idea-job-manifest")
+        bad_hash.brief_markdown_sha256 = "not-a-sha256"
+        try:
+            store.stage_candidate_manifest(manifest_id, bad_hash, now=NOW)
+            raise AssertionError("candidate staging accepted an invalid Brief Markdown digest")
+        except JobStoreError as error:
+            if "Brief binding is invalid" not in str(error):
+                raise
+            connection.rollback()
+        wrong_binding = candidate_manifest("other-brief", "idea-job-manifest")
+        try:
+            store.stage_candidate_manifest(manifest_id, wrong_binding, now=NOW)
+            raise AssertionError("candidate staging accepted a different Brief binding")
+        except JobConflictError:
+            connection.rollback()
+        changed = candidate_manifest(
+            "job-manifest", "idea-job-manifest", candidate_id="synthetic-candidate-2",
+        )
+        try:
+            store.stage_candidate_manifest(manifest_id, changed, now=NOW + timedelta(seconds=2))
+            raise AssertionError("changed prepared candidate manifest was accepted")
+        except JobConflictError:
+            connection.rollback()
+
+        # A new transaction claims the previously staged job and reads only the
+        # persisted quote-free payload before execution.
         manifest_job = store.claim_specific(manifest_id, worker_id="synthetic-manifest-a", now=NOW)
         if manifest_job is None:
-            raise AssertionError("synthetic manifest job was not claimed")
-        manifest = candidate_manifest("job-manifest", "idea-job-manifest")
-        saved = store.persist_candidate_manifest(manifest_id, manifest_job.lease_token, manifest, now=NOW)
-        replay = store.persist_candidate_manifest(manifest_id, manifest_job.lease_token, manifest, now=NOW)
-        if saved != replay or not saved.candidate_payload_persisted:
-            raise AssertionError("same candidate manifest did not replay immutably")
-        changed = candidate_manifest("job-manifest", "idea-job-manifest")
-        changed.candidates[0].candidate_id = "synthetic-candidate-2"
-        try:
-            store.persist_candidate_manifest(manifest_id, manifest_job.lease_token, changed, now=NOW)
-            raise AssertionError("changed candidate manifest was accepted")
-        except JobConflictError:
-            pass
+            raise AssertionError("staged candidate job was not claimed in the next transaction")
+        if manifest_job.attempt_count != 1 or not manifest_job.candidate_payload_persisted:
+            raise AssertionError("processing did not claim the prepared payload exactly once")
         payload = store.get_candidate_payloads(manifest_id, manifest_job.lease_token, now=NOW)
         if payload is None or payload.candidates[0].candidate_id != "synthetic-candidate-1":
-            raise AssertionError("saved candidate payload could not be read under its lease")
+            raise AssertionError("staged candidate payload could not be read under its lease")
         stored = read_job(cursor, manifest_id)
         serialized = json.dumps(stored, ensure_ascii=False)
         if "synthetic private quote text" in serialized:
@@ -390,7 +545,7 @@ def main():
         connection.commit()
         print(
             "isolated PostgreSQL 17 GraphJob store: PASS "
-            f"(aggregate snapshots={total_snapshots}, synthetic jobs=31, inspection batches=4/20)"
+            f"(aggregate snapshots={total_snapshots}, synthetic jobs=33, inspection batches=6/20)"
         )
     except Exception as exc:
         print(

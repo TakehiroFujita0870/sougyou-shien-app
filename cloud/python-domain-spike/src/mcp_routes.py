@@ -6,6 +6,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import database
+from candidate_runtime import process_saved_brief
 from asset_routes import (
     InvalidRequest,
     RouteResponse,
@@ -23,14 +24,15 @@ from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService
 from nebula.founder_graph_postgres_brief_write import PostgresIdeaBriefStore, PostgresIdeaBriefWriteService
 from nebula.founder_graph_postgres_brief_read import PostgresGraphBriefReadService
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
+from nebula.founder_graph_postgres_citation_write import PostgresCitationWriteService
 from nebula.founder_graph_postgres_mcp_read import PostgresGraphReadPort
 
 
 _PREFIX = "/v1/founder-graph/mcp/"
 MAX_MCP_HTTP_BODY_BYTES = 1024 * 1024
 _READ_TOOLS = frozenset({"fetch", "fetch_idea_brief"})
-_WRITE_TOOLS = frozenset({"capture_asset", "capture_idea", "capture_source"})
-_BRIEF_WRITE_TOOLS = frozenset({"save_idea_brief"})
+_WRITE_TOOLS = frozenset({"capture_asset", "capture_idea", "capture_source", "append_claim", "capture_evidence"})
+_BRIEF_WRITE_TOOLS = frozenset({"save_idea_brief", "append_research_finding"})
 
 
 class _CatalogPort:
@@ -53,14 +55,17 @@ class _ReadComposition:
 
 
 class _WriteComposition:
-    """Expose only the three implemented Postgres write operations."""
+    """Join only the implemented Postgres capture and citation operations."""
 
-    def __init__(self, asset_writer: Any, capture_writer: Any) -> None:
+    def __init__(self, asset_writer: Any, capture_writer: Any, citation_writer: Any) -> None:
         self.owner_id = database.OWNER_ID
         self._asset_writer = asset_writer
         self._capture_writer = capture_writer
+        self._citation_writer = citation_writer
 
     def put_node(self, node: Any, **kwargs: Any):
+        if kwargs.get("operation") == "append_claim":
+            return self._citation_writer.put_node(node, **kwargs)
         return self._asset_writer.put_node(node, **kwargs)
 
     def capture_idea(self, *args: Any, **kwargs: Any):
@@ -68,6 +73,9 @@ class _WriteComposition:
 
     def capture_source(self, *args: Any, **kwargs: Any):
         return self._capture_writer.capture_source(*args, **kwargs)
+
+    def capture_evidence(self, *args: Any, **kwargs: Any):
+        return self._citation_writer.capture_evidence(*args, **kwargs)
 
 
 def _definitions() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -86,10 +94,6 @@ def _definitions() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         or {item.get("name") for item in brief_tools} != _BRIEF_WRITE_TOOLS
     ):
         raise RuntimeError("MCP tool definitions are incomplete")
-    brief_tools[0]["description"] += (
-        " このWorkerではrelation_candidate_manifest付き保存は未対応のため、"
-        "候補を含む要求は保存前にunavailableを返します。"
-    )
     write_tools.extend(brief_tools)
     return read_tools, write_tools
 
@@ -267,16 +271,10 @@ async def _call_write(request: Any, env: Any, tool_name: str) -> RouteResponse:
         return RouteResponse({"code": "invalid_request"}, 400)
     except Exception:
         return RouteResponse({"code": "unavailable"}, 503)
-    if tool_name == "save_idea_brief" and "relation_candidate_manifest" in payload:
-        # The existing command parser accepts this optional field, but this
-        # Worker has no Postgres candidate processor/manifest persistence yet.
-        # Reject before opening a transaction so no Brief is saved without its
-        # requested candidate work.
-        return RouteResponse({"code": "unavailable"}, 503)
     try:
         async with database.cursor_transaction(env, write=True) as cursor:
             owner_id = database.OWNER_ID
-            if tool_name == "save_idea_brief":
+            if tool_name in _BRIEF_WRITE_TOOLS:
                 brief_writer = PostgresIdeaBriefWriteService(cursor, owner_id)
                 brief_store = PostgresIdeaBriefStore(brief_writer)
                 writes = McpResearchCampaignSurface(brief_writer, brief_store)
@@ -285,8 +283,13 @@ async def _call_write(request: Any, env: Any, tool_name: str) -> RouteResponse:
                 writes = McpWriteSurface(_WriteComposition(
                     PostgresAssetWriteService(cursor, owner_id),
                     PostgresCaptureWriteService(cursor, owner_id),
+                    PostgresCitationWriteService(cursor, owner_id),
                 ))
                 receipt = writes.call(tool_name, payload, owner_id=owner_id)
+        # Commit the Markdown before attempting any candidate work. Even a
+        # database/processor failure below must never roll back that report.
+        if tool_name in _BRIEF_WRITE_TOOLS:
+            receipt = await process_saved_brief(env, receipt, payload.get("relation_candidate_manifest"))
         return RouteResponse(json_value(receipt))
     except Exception as error:
         return _error(error)

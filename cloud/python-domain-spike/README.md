@@ -13,14 +13,18 @@ boundary through `/ideas/{id}` and `/records/idea/{id}/{action}`. Initial Idea
 revision zero is valid. These routes never change sharing policy or overwrite
 Markdown Briefs, and the public gateway applies the same session/CSRF checks.
 The private MCP catalog advertises
-the implemented read, capture, and normal `save_idea_brief` tools. The Brief
-save uses the existing command and append-only Postgres writer; its response
-reports candidate processing as pending. A request containing
-`relation_candidate_manifest` returns `unavailable` before opening a write
-transaction because this Worker does not yet persist or process that manifest.
+the implemented read, capture, citation, normal `save_idea_brief` and
+`append_research_finding` tools. Brief saving commits the Markdown first, then
+prepares quote-free candidates in a second transaction before the canonical
+processor applies them in a third transaction. Graph failures cannot roll back
+the saved report, and application rollback leaves prepared candidates available
+for bounded retry. Replays return the durable job's actual state, including
+when the optional manifest is omitted. Unknown processing outcomes are reported
+as unavailable rather than guessed success or pending. Without a manifest, an
+unprepared job stays pending without consuming an attempt.
 Campaign/Run/admin tools, `save_researched_idea_brief`, and search remain
-unadvertised. Full candidate processing integration is still
-required before the MCP cutover is complete. General MCP input is bounded to
+unadvertised until their respective HTTP composition is implemented.
+General MCP input is bounded to
 1 MiB; Asset UI input remains 32 KiB. No route has a public deployment URL.
 The gateway must authenticate the owner and apply its browser CSRF check before
 forwarding writes.
@@ -61,6 +65,11 @@ reports `lexical_api_smoke` for a fixed synthetic query, without AI or DB access
 ICU dictionaries may place word boundaries differently from Node, so this smoke
 checks useful words rather than exact segmentation. Verify it in the actual
 Python Worker before activation. Index population and
-real Cloudflare inference remain gated by the owner's external-inference scope
-decision. The isolated SQL harness uses synthetic data only:
+real Cloudflare inference require the explicit `shareable-only-v1` setting,
+implementing the owner's approved scope of queries and current shareable search
+text only. Private bodies are never indexed or sent. The derived search index
+and pending index keys can be rebuilt after restoring the graph backup: apply
+`graph-search.sql` and `graph-search-index-queue.sql`, then run bounded keyset
+backfill and index batches. They are not additional knowledge records in the
+backup format. The isolated SQL harness uses synthetic data only:
 `node scripts/cloud/test-postgres-search.mjs` from the repository root.

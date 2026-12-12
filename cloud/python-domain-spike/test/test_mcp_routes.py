@@ -1,5 +1,6 @@
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ from nebula.founder_graph_read import NodeView
 from nebula.founder_graph_write import IdempotencyConflictError, RevisionConflictError, WriteReceipt
 from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
+from nebula.founder_graph_postgres_citation_write import PostgresCitationWriteService
 
 
 OWNER = "owner-mvp"
@@ -105,17 +107,24 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.cursor = FakeCursor()
         self.transactions = []
+        self.committed = 0
         self.brief_state = BriefState()
 
         @asynccontextmanager
         async def transaction(_env, *, write=False):
             self.transactions.append(write)
             yield self.cursor
+            self.committed += 1
 
         self.transaction_patch = patch.object(database, "cursor_transaction", transaction)
         self.transaction_patch.start()
+        async def no_processing(_env, receipt, _manifest):
+            return receipt
+        self.processing_patch = patch.object(mcp_routes, "process_saved_brief", side_effect=no_processing)
+        self.processing_patch.start()
 
     def tearDown(self):
+        self.processing_patch.stop()
         self.transaction_patch.stop()
 
     def request(self, method, path, body=None, *, owner=OWNER, content_type="application/json", headers=None):
@@ -139,10 +148,9 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         result = await mcp_routes.route_mcp_request(self.request("GET", "/v1/founder-graph/mcp/tools"), object())
         self.assertEqual([item["name"] for item in result.body["read"]], ["fetch", "fetch_idea_brief"])
         self.assertEqual([item["name"] for item in result.body["write"]], [
-            "capture_idea", "capture_source", "capture_asset", "save_idea_brief",
+            "capture_idea", "capture_source", "capture_asset", "append_claim", "capture_evidence", "save_idea_brief", "append_research_finding",
         ])
         self.assertIn("relation_candidate_manifest", result.body["write"][-1]["inputSchema"]["properties"])
-        self.assertIn("unavailable", result.body["write"][-1]["description"])
         unsupported = {
             "save_researched_idea_brief", "create_research_campaign", "approve_research_campaign",
             "record_research_run", "submit_relation_candidates",
@@ -209,6 +217,27 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.brief_state.save_calls), 1)
         self.assertEqual(self.transactions, [True, True])
 
+    async def test_research_finding_preserves_markdown_and_hyperlink_on_append_and_replay(self):
+        payload = {
+            "idea_id": "idea-route", "expected_revision": 0,
+            "finding": "Synthetic public finding", "source_url": "https://example.com/report",
+            "idempotency_key": "append-route", "egress_policy": "shareable",
+        }
+        with patch.object(mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer):
+            saved = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/append_research_finding", payload,
+            ), object())
+            replayed = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/append_research_finding", payload,
+            ), object())
+        self.assertEqual((saved.status, replayed.status), (200, 200))
+        self.assertEqual(saved.body["operation"], "append_research_finding")
+        self.assertTrue(replayed.body["replayed"])
+        self.assertEqual(len(self.brief_state.save_calls), 1)
+        brief = self.brief_state.briefs[saved.body["target_id"]]
+        self.assertIn("Synthetic public finding", brief.report_markdown)
+        self.assertIn("<https://example.com/report>", brief.report_markdown)
+
     async def test_brief_idempotency_key_conflict_does_not_append_changed_content(self):
         with patch.object(
             mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer,
@@ -247,21 +276,30 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.transactions, [])
         self.assertEqual(self.brief_state.save_calls, [])
 
-    async def test_relation_candidate_manifest_is_explicitly_unavailable_before_any_write(self):
+    async def test_candidate_processing_starts_only_after_the_brief_commit(self):
         payload = self.brief_payload("brief-with-candidates")
         payload["relation_candidate_manifest"] = {
             "version": 1, "idea_id": "idea-route", "candidates": [],
         }
-        with patch.object(mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer) as factory:
+        async def process(_env, receipt, manifest):
+            self.assertEqual(self.committed, 1)
+            self.assertIn(receipt.target_id, self.brief_state.briefs)
+            self.assertEqual(manifest, payload["relation_candidate_manifest"])
+            return replace(receipt, candidate_processing={"state": "succeeded", "error_code": None})
+
+        with patch.object(mcp_routes, "PostgresIdeaBriefWriteService", side_effect=self.brief_state.writer), patch.object(
+            mcp_routes, "process_saved_brief", side_effect=process,
+        ):
             result = await mcp_routes.route_mcp_request(self.request(
                 "POST", "/v1/founder-graph/mcp/write/save_idea_brief", payload,
             ), object())
 
-        self.assertEqual((result.status, result.body), (503, {"code": "unavailable"}))
-        self.assertEqual(self.transactions, [])
-        self.assertEqual(factory.call_count, 0)
-        self.assertEqual(self.brief_state.save_calls, [])
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.body["candidate_processing"], {"state": "succeeded", "error_code": None})
+        self.assertEqual(self.transactions, [True])
+        self.assertEqual(len(self.brief_state.save_calls), 1)
 
+    async def test_malformed_manifest_is_rejected_before_any_write(self):
         malformed = self.brief_payload("brief-with-malformed-candidate")
         malformed["relation_candidate_manifest"] = {
             "version": 1,
@@ -360,6 +398,28 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(put_node.call_count, 1)
         self.assertEqual(capture_idea.call_count, 1)
         self.assertEqual(capture_source.call_count, 1)
+
+    async def test_citation_routes_use_real_interfaces_and_keep_private_defaults(self):
+        claim_receipt = WriteReceipt("append_claim", "claim-route", "claim", 1, "claim-route")
+        evidence_receipt = WriteReceipt("capture_evidence", "evidence-route", "evidence", 1, "evidence-route")
+        with patch.object(
+            PostgresCitationWriteService, "put_node", autospec=True, return_value=claim_receipt,
+        ) as claim, patch.object(
+            PostgresCitationWriteService, "capture_evidence", autospec=True, return_value=evidence_receipt,
+        ) as evidence:
+            first = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/append_claim",
+                {"text": "Synthetic owner hypothesis", "claim_type": "unconfirmed", "idempotency_key": "claim-route"},
+            ), object())
+            second = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/capture_evidence",
+                {"claim_id": "claim-route", "content_chunk_id": "chunk-route", "idempotency_key": "evidence-route"},
+            ), object())
+        self.assertEqual((first.status, second.status), (200, 200))
+        self.assertEqual(claim.call_args.args[1].egress_policy, EgressPolicy.LOCAL_ONLY)
+        self.assertEqual(evidence.call_args.kwargs["egress_policy"], EgressPolicy.LOCAL_ONLY)
+        self.assertTrue(all(isinstance(method.call_args.args[0], PostgresCitationWriteService) for method in (claim, evidence)))
+        self.assertEqual(self.transactions, [True, True])
 
     async def test_general_mcp_accepts_large_canonical_capture_and_rejects_over_limit_before_database(self):
         receipt = WriteReceipt("capture_idea", "idea-large", "idea", 0, "large-idea")
