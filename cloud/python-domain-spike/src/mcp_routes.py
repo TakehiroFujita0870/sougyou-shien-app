@@ -7,6 +7,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import database
+from diagnostics import record_mcp_failure
 from candidate_runtime import process_saved_brief
 from admin_runtime import call_admin
 from search_mcp_runtime import search_mcp
@@ -280,6 +281,7 @@ async def _call_read(request: Any, env: Any, tool_name: str) -> RouteResponse:
             result = reads.call(tool_name, payload, owner_id=owner_id)
         return RouteResponse(json_value(result))
     except Exception as error:
+        record_mcp_failure(error, tool_name)
         return _error(error)
 
 
@@ -322,6 +324,7 @@ async def _call_write(request: Any, env: Any, tool_name: str) -> RouteResponse:
             receipt = await process_saved_brief(env, receipt, payload.get("relation_candidate_manifest"))
         return RouteResponse(json_value(receipt))
     except Exception as error:
+        record_mcp_failure(error, tool_name)
         return _error(error)
 
 

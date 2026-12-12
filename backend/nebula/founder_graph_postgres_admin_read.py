@@ -85,6 +85,25 @@ def _decode_record(raw: Any, *, expected_type: str, element_id: Any) -> Mapping[
     return record
 
 
+def _is_owner_system_lock(labels: list[str], properties: Mapping[str, Any], owner_id: str) -> bool:
+    """Recognize only the two owner-scoped internal lock records without node IDs."""
+    if labels == ["FounderGraphAssertionFamilyLock"]:
+        return (
+            set(properties) == {"owner_id", "family_key"}
+            and properties.get("owner_id") == owner_id
+            and type(properties.get("family_key")) is str
+            and bool(properties["family_key"])
+        )
+    if labels == ["FounderGraphJobQueueLock"]:
+        return (
+            set(properties) == {"owner_id", "version"}
+            and properties.get("owner_id") == owner_id
+            and type(properties.get("version")) is int
+            and properties["version"] >= 0
+        )
+    return False
+
+
 def _brief_from_record(record: Mapping[str, Any], owner_id: str):
     properties = record["properties"]
     labels = record["labels"]
@@ -247,18 +266,25 @@ class PostgresGraphAdminReadPort:
                 record = _decode_record(row.get("record"), expected_type="node", element_id=element_id)
                 properties = record["properties"]
                 labels = record["labels"]
-                identity = properties.get("id")
                 if (
                     type(element_id) is not str or not element_id or element_id <= previous
                     or not isinstance(labels, list)
                     or any(type(label) is not str or not label for label in labels)
                     or len(labels) != len(set(labels))
                     or properties.get("owner_id") != self._owner_id
-                    or type(identity) is not str or not identity
-                    or identity in identity_to_element
                 ):
                     raise GraphReadNotFoundError("admin graph record was not found")
                 previous = element_id
+
+                system_lock_labels = {"FounderGraphAssertionFamilyLock", "FounderGraphJobQueueLock"}
+                if any(label in system_lock_labels for label in labels):
+                    if not _is_owner_system_lock(labels, properties, self._owner_id):
+                        raise GraphReadNotFoundError("admin graph record was not found")
+                    continue
+
+                identity = properties.get("id")
+                if type(identity) is not str or not identity or identity in identity_to_element:
+                    raise GraphReadNotFoundError("admin graph record was not found")
                 element_to_identity[element_id] = identity
                 identity_to_element[identity] = element_id
                 raw_kind = properties.get("node_type")

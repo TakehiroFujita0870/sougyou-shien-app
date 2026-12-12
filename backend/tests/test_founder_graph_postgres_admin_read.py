@@ -48,6 +48,18 @@ def _stored_node(node):
     }
 
 
+def _stored_internal_lock(element_id, label, properties):
+    return {
+        "element_id": element_id,
+        "record": {
+            "element_id": element_id,
+            "record_type": "node",
+            "labels": [label],
+            "properties": properties,
+        },
+    }
+
+
 def _edge(source, relation, target, *, owner=None, status=None):
     source_element = f"node:{source}"
     target_element = f"node:{target}"
@@ -169,6 +181,46 @@ def test_inventory_uses_all_owner_keyset_pages_without_a_visual_node_limit():
     assert all(page["owner_id"] == OWNER and page["limit"] == 1000 for page in pages)
     assert pages[1]["after"] == "node:claim-0999"
     assert pages[2]["after"] == "node:claim-1004"
+
+
+def test_inventory_skips_only_well_formed_owner_internal_locks_without_node_ids():
+    node = Claim(owner_id=OWNER, id="visible-claim", text="synthetic", confidence=0.5)
+    records = [
+        _stored_internal_lock(
+            "lock:assertion-family:synthetic",
+            "FounderGraphAssertionFamilyLock",
+            {"owner_id": OWNER, "family_key": "synthetic-family"},
+        ),
+        _stored_internal_lock(
+            "lock:job-queue:synthetic",
+            "FounderGraphJobQueueLock",
+            {"owner_id": OWNER, "version": 0},
+        ),
+        _stored_node(node),
+    ]
+    reader = PostgresGraphAdminReadPort(SyntheticAdminDb(records).fetch, owner_id=OWNER)
+
+    payloads, edges = reader.inventory()
+
+    assert set(payloads) == {node.id}
+    assert edges == ()
+
+
+@pytest.mark.parametrize(
+    "label,properties",
+    [
+        ("Claim", {"owner_id": OWNER, "node_type": NodeType.CLAIM.value}),
+        ("UnknownInternalLock", {"owner_id": OWNER}),
+        ("FounderGraphAssertionFamilyLock", {"owner_id": OWNER}),
+        ("FounderGraphJobQueueLock", {"owner_id": OWNER, "version": True}),
+    ],
+)
+def test_inventory_rejects_typed_unknown_and_malformed_locks_without_ids(label, properties):
+    row = _stored_internal_lock(f"invalid:{label}", label, properties)
+    reader = PostgresGraphAdminReadPort(SyntheticAdminDb([row]).fetch, owner_id=OWNER)
+
+    with pytest.raises(GraphReadNotFoundError):
+        reader.inventory()
 
 
 def test_relation_assertion_uses_canonical_current_shareable_validation_and_legacy_edges():
