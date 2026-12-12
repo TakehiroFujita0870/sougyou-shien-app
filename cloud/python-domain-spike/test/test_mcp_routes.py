@@ -1,6 +1,7 @@
 import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -154,6 +155,11 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         ])
         normal_brief = next(item for item in result.body["write"] if item["name"] == "save_idea_brief")
         self.assertIn("relation_candidate_manifest", normal_brief["inputSchema"]["properties"])
+        for item in result.body["write"]:
+            if item["name"] in mcp_routes._WRITE_TOOLS:
+                output_schema = item.get("outputSchema")
+                if output_schema is not None and output_schema.get("additionalProperties") is False:
+                    self.assertIn("search_indexing", output_schema.get("properties", {}))
         unsupported = {
             "save_researched_idea_brief", "create_research_campaign", "approve_research_campaign",
             "record_research_run", "submit_relation_candidates",
@@ -482,6 +488,98 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(claim.call_args.args[1].egress_policy, EgressPolicy.LOCAL_ONLY)
         self.assertEqual(evidence.call_args.kwargs["egress_policy"], EgressPolicy.LOCAL_ONLY)
         self.assertTrue(all(isinstance(method.call_args.args[0], PostgresCitationWriteService) for method in (claim, evidence)))
+        self.assertEqual(self.transactions, [True, True])
+
+    async def test_shareable_capture_indexes_only_its_committed_receipt_id(self):
+        receipt = WriteReceipt("capture_idea", "idea-canonical", "idea", 0, "idea-index")
+
+        async def index_after_commit(_env, *, owner_id, limit, node_id):
+            self.assertEqual(self.committed, 1)
+            self.assertEqual((owner_id, limit, node_id), (OWNER, 1, "idea-canonical"))
+            return SimpleNamespace(claimed=1, indexed=1, unchanged=0, removed=0, requeued=0, failed=0)
+
+        with patch.object(
+            PostgresCaptureWriteService, "capture_idea", autospec=True, return_value=receipt,
+        ), patch.object(mcp_routes, "process_index_queue", side_effect=index_after_commit) as indexer:
+            result = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/capture_idea",
+                {"title": "Synthetic shareable", "egress_policy": "shareable", "idempotency_key": "idea-index"},
+            ), object())
+
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.body["target_id"], "idea-canonical")
+        self.assertEqual(result.body["search_indexing"], {"status": "indexed"})
+        indexer.assert_awaited_once()
+        self.assertEqual(self.transactions, [True])
+
+    async def test_shareable_idempotent_replay_retries_only_its_existing_queue_item(self):
+        receipt = WriteReceipt("capture_idea", "idea-canonical", "idea", 0, "idea-index", replayed=True)
+        async def retry_pending(_env, *, owner_id, limit, node_id):
+            self.assertEqual(self.committed, 1)
+            self.assertEqual((owner_id, limit, node_id), (OWNER, 1, "idea-canonical"))
+            return SimpleNamespace(claimed=1, indexed=1, unchanged=0, removed=0, requeued=0, failed=0)
+
+        with patch.object(
+            PostgresCaptureWriteService, "capture_idea", autospec=True, return_value=receipt,
+        ), patch.object(mcp_routes, "process_index_queue", side_effect=retry_pending) as indexer:
+            result = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/capture_idea",
+                {"title": "Synthetic shareable", "egress_policy": "shareable", "idempotency_key": "idea-index"},
+            ), object())
+
+        self.assertEqual(result.status, 200)
+        self.assertTrue(result.body["replayed"])
+        self.assertEqual(result.body["search_indexing"], {"status": "indexed"})
+        indexer.assert_awaited_once()
+        self.assertEqual(self.transactions, [True])
+
+    async def test_replay_with_no_claim_does_not_guess_index_state(self):
+        receipt = WriteReceipt("capture_idea", "idea-canonical", "idea", 0, "idea-index", replayed=True)
+        with patch.object(
+            PostgresCaptureWriteService, "capture_idea", autospec=True, return_value=receipt,
+        ), patch.object(
+            mcp_routes, "process_index_queue", new_callable=AsyncMock,
+            return_value=SimpleNamespace(claimed=0, indexed=0, unchanged=0, removed=0, requeued=0, failed=0),
+        ) as indexer:
+            result = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/capture_idea",
+                {"title": "Synthetic shareable", "egress_policy": "shareable", "idempotency_key": "idea-index"},
+            ), object())
+
+        self.assertEqual(result.status, 200)
+        self.assertEqual(result.body["search_indexing"], {"status": "not_attempted"})
+        indexer.assert_awaited_once()
+
+    async def test_private_capture_skips_index_and_failed_index_keeps_saved_receipt(self):
+        private_receipt = WriteReceipt("capture_source", "source-private", "source", 1, "source-private")
+        with patch.object(
+            PostgresCaptureWriteService, "capture_source", autospec=True, return_value=private_receipt,
+        ), patch.object(mcp_routes, "process_index_queue", new_callable=AsyncMock) as indexer:
+            private = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/capture_source",
+                {"url": "https://example.invalid/private", "title": "Private", "summary": "local", "idempotency_key": "source-private"},
+            ), object())
+        self.assertEqual(private.status, 200)
+        self.assertEqual(private.body["search_indexing"], {"status": "not_requested"})
+        indexer.assert_not_awaited()
+
+        shareable_receipt = WriteReceipt("capture_source", "source-shareable", "source", 1, "source-shareable")
+        with patch.object(
+            PostgresCaptureWriteService, "capture_source", autospec=True, return_value=shareable_receipt,
+        ), patch.object(
+            mcp_routes, "process_index_queue", new_callable=AsyncMock,
+            side_effect=RuntimeError("private database and source text"),
+        ) as indexer:
+            saved = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/write/capture_source",
+                {"url": "https://example.invalid/public", "title": "Public", "summary": "shareable", "egress_policy": "shareable", "idempotency_key": "source-shareable"},
+            ), object())
+
+        self.assertEqual(saved.status, 200)
+        self.assertEqual(saved.body["target_id"], "source-shareable")
+        self.assertEqual(saved.body["search_indexing"], {"status": "unavailable"})
+        self.assertNotIn("private database", json.dumps(saved.body))
+        indexer.assert_awaited_once()
         self.assertEqual(self.transactions, [True, True])
 
     async def test_general_mcp_accepts_large_canonical_capture_and_rejects_over_limit_before_database(self):

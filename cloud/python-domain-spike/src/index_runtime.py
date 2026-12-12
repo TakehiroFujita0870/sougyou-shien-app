@@ -7,12 +7,14 @@ from typing import Any
 from uuid import uuid4
 
 import database as default_database
+from diagnostics import record_mcp_failure
 from nebula.founder_graph_postgres_index import (
     GraphIndexError,
     GraphIndexInvalidRequest,
     GraphIndexUnavailable,
     IndexBackfillPage,
     IndexLease,
+    MAX_NODE_ID_LENGTH,
     PostgresGraphIndexPort,
 )
 from search_runtime import (
@@ -92,6 +94,13 @@ def _unavailable() -> GraphIndexUnavailable:
     return GraphIndexUnavailable(_GENERIC_UNAVAILABLE)
 
 
+def _diagnose_index_failure(error: Exception) -> None:
+    try:
+        record_mcp_failure(error, "search_index")
+    except Exception:
+        pass
+
+
 async def _embed_document(
     ai: Any,
     text: str,
@@ -122,9 +131,13 @@ async def _record_failure(database: Any, env: Any, owner_id: str, lease: IndexLe
                 lease, error_code=code,
             )
         return
+    except GraphIndexUnavailable as error:
+        _diagnose_index_failure(error)
+        return
     except GraphIndexError:
         return
-    except Exception:
+    except Exception as error:
+        _diagnose_index_failure(error)
         return
 
 
@@ -133,6 +146,7 @@ async def process_index_queue(
     *,
     owner_id: str,
     limit: int = 1,
+    node_id: str | None = None,
     database: Any = default_database,
     input_converter: Callable[[Any], Any] = _pyodide_to_javascript,
     output_converter: Callable[[Any], Any] = _javascript_to_python,
@@ -141,6 +155,11 @@ async def process_index_queue(
     owner = _owner(database, owner_id)
     if type(limit) is not int or not 1 <= limit <= MAX_INDEX_BATCH:
         raise GraphIndexInvalidRequest("index batch is invalid")
+    if node_id is not None and (
+        not isinstance(node_id, str) or not node_id or len(node_id) > MAX_NODE_ID_LENGTH
+        or node_id != node_id.strip() or limit != 1
+    ):
+        raise GraphIndexInvalidRequest("index node is invalid")
     if not callable(input_converter) or not callable(output_converter):
         raise GraphIndexInvalidRequest("AI conversion boundary is invalid")
     if not _scope_enabled(env):
@@ -158,10 +177,15 @@ async def process_index_queue(
             leases = PostgresGraphIndexPort(cursor, _fetch_rows(cursor), owner_id=owner).claim_ready(
                 lease_token=lease_token,
                 limit=limit,
+                node_id=node_id,
             )
+    except GraphIndexUnavailable as error:
+        _diagnose_index_failure(error)
+        raise
     except GraphIndexError:
         raise
-    except Exception:
+    except Exception as error:
+        _diagnose_index_failure(error)
         raise _unavailable() from None
 
     indexed = unchanged = removed = requeued = failed = 0
@@ -171,11 +195,17 @@ async def process_index_queue(
                 preparation = PostgresGraphIndexPort(
                     cursor, _fetch_rows(cursor), owner_id=owner,
                 ).prepare_index_document(lease.node_id)
+        except GraphIndexUnavailable as error:
+            _diagnose_index_failure(error)
+            await _record_failure(database, env, owner, lease, "database_unavailable")
+            failed += 1
+            continue
         except GraphIndexError:
             await _record_failure(database, env, owner, lease, "database_unavailable")
             failed += 1
             continue
-        except Exception:
+        except Exception as error:
+            _diagnose_index_failure(error)
             await _record_failure(database, env, owner, lease, "database_unavailable")
             failed += 1
             continue
@@ -187,7 +217,13 @@ async def process_index_queue(
                     outcome = PostgresGraphIndexPort(
                         cursor, _fetch_rows(cursor), owner_id=owner,
                     ).finish_item(lease, expected=document, embedding=None)
-            except Exception:
+            except GraphIndexUnavailable as error:
+                _diagnose_index_failure(error)
+                await _record_failure(database, env, owner, lease, "database_unavailable")
+                failed += 1
+                continue
+            except Exception as error:
+                _diagnose_index_failure(error)
                 await _record_failure(database, env, owner, lease, "database_unavailable")
                 failed += 1
                 continue
@@ -216,11 +252,17 @@ async def process_index_queue(
                     outcome = PostgresGraphIndexPort(
                         cursor, _fetch_rows(cursor), owner_id=owner,
                     ).finish_item(lease, expected=document, embedding=vector)
+            except GraphIndexUnavailable as error:
+                _diagnose_index_failure(error)
+                await _record_failure(database, env, owner, lease, "database_unavailable")
+                failed += 1
+                continue
             except GraphIndexError:
                 await _record_failure(database, env, owner, lease, "database_unavailable")
                 failed += 1
                 continue
-            except Exception:
+            except Exception as error:
+                _diagnose_index_failure(error)
                 await _record_failure(database, env, owner, lease, "database_unavailable")
                 failed += 1
                 continue

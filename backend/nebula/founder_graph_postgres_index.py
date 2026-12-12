@@ -95,6 +95,7 @@ WITH claimable AS (
   SELECT owner_id, node_id
   FROM nebula_graph.search_index_queue
   WHERE owner_id=%(owner_id)s AND attempts < %(max_attempts)s
+    AND (%(node_id)s::text IS NULL OR node_id=%(node_id)s)
     AND ((status='pending' AND next_attempt_at <= clock_timestamp())
       OR (status='leased' AND lease_until <= clock_timestamp()))
   ORDER BY next_attempt_at, node_id
@@ -252,11 +253,22 @@ class PostgresGraphIndexPort:
         self.owner_id = owner_id.strip()
         self._search = PostgresGraphSearchPort(fetch_rows, owner_id=self.owner_id)
 
-    def claim_ready(self, *, lease_token: str, limit: int = 1, lease_seconds: int = 300) -> tuple[IndexLease, ...]:
+    def claim_ready(
+        self,
+        *,
+        lease_token: str,
+        limit: int = 1,
+        lease_seconds: int = 300,
+        node_id: str | None = None,
+    ) -> tuple[IndexLease, ...]:
         if (
             not isinstance(lease_token, str) or not _LEASE_TOKEN.fullmatch(lease_token)
             or type(limit) is not int or not 1 <= limit <= MAX_QUEUE_CLAIM
             or type(lease_seconds) is not int or not 30 <= lease_seconds <= 900
+            or (node_id is not None and (
+                not isinstance(node_id, str) or not node_id or len(node_id) > MAX_NODE_ID_LENGTH
+                or node_id != node_id.strip() or limit != 1
+            ))
         ):
             raise GraphIndexInvalidRequest()
         self._ensure_write_transaction()
@@ -271,6 +283,7 @@ class PostgresGraphIndexPort:
                 "limit": limit,
                 "lease_seconds": lease_seconds,
                 "max_attempts": MAX_QUEUE_ATTEMPTS,
+                "node_id": node_id,
             })
             rows = self._cursor.fetchall()
         except Exception:

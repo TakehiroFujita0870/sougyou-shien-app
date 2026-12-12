@@ -1,17 +1,29 @@
 {
-  "updated_at": "2026-12-12T02:32:00Z",
-  "baseline_main": "3f41e6e94f9b",
+  "updated_at": "2026-12-12T03:30:58Z",
+  "baseline_main": "0bcad87473e1",
   "items": [
     {
-      "id": "cloud_graph_admin", "title": "クラウド保存先のグラフ監査と整理", "scope": "owner-postgres-graph-administration",
+      "id": "cloud_immediate_index", "title": "新規保存直後の検索反映", "scope": "committed-mcp-write-targeted-search-index",
+      "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "integrate",
+      "note": "共有可のMCP保存が確定してから、返された一件のIDだけを既存索引キューで処理する。本文保存と索引失敗を分離し、再送も同じキュー・同じ試行上限を使う。非公開保存は索引処理を呼ばない。コード検査と隔離DBは成功し、実保存直後の検索確認はDB復旧後に行う。",
+      "evidence": [{"recorded_at": "2026-12-12T03:30:58Z", "scope": "committed-mcp-write-targeted-search-index", "result": "partial", "reference": "索引port18件・Worker111件とPG17の対象ID選択、原子claim、再送、試行上限・lease維持が成功。独立レビューの再送後未索引修復の指摘を修正。実クラウドは保存先接続障害のため未確認。"}]
+    },
+    {
+      "id": "cloud_database_connection", "title": "共有クラウド保存先の接続障害", "scope": "shared-supabase-project-dataplane-connection",
       "implementation": "implemented", "verification": "failed", "delivery": "main", "runtime": "active", "next_action": "repair",
-      "note": "既存の監査・候補評価・dry-run・変更履歴をクラウドへ接続し、隔離DBの全件走査と安全な論理削除・復元は成功。通常保存先の初回監査は503で失敗したため、実データでの原因確認と修正後の再検証が必要。削除権限は既定で無効。",
-      "evidence": [{"recorded_at": "2026-12-12T02:32:00Z", "scope": "owner-postgres-graph-administration", "result": "failed", "reference": "PR #506、main 3f41e6e94f9b、private配備29b70de1。PG17の507件監査・提案・再送・保管復元とCI・独立レビューは成功。実保存先のaudit_graph(limit=1)はHTTP503/unavailable。本文やIDは出力せず、適用や削除は未実施。"}]
+      "note": "対象プロジェクトの実画面はUnhealthy/Database not usableで、管理APIのSELECT 1も接続timeout、内部healthも503。初期索引の追加実行と試験書込は停止した。原因は未確定で、接続プール枯渇や無料枠超過と断定しない。学習アプリと共用のため、プロジェクト再起動等の影響ある操作は未実施。",
+      "evidence": [{"recorded_at": "2026-12-12T03:30:58Z", "scope": "shared-supabase-project-dataplane-connection", "result": "failed", "reference": "公式MCPのSQL接続timeoutと内部health503、本人の既存ブラウザーで対象projectのUnhealthy/Database not usableを確認。get_projectはACTIVE_HEALTHY、health issuesは空を返し、実接続結果と不一致。Hyperdrive読取/書込の接続上限はいずれも5でcache無効。設定変更、有料化、原本変更、共有先アプリの操作はしていない。"}]
+    },
+    {
+      "id": "cloud_graph_admin", "title": "クラウド保存先のグラフ監査と整理", "scope": "owner-postgres-graph-administration",
+      "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "active", "next_action": "verify",
+      "note": "内部ロックの識別と、旧形式・無効な関係を原本のまま保持して検証済み投影から除外する修正を正式版へ統合・配備。原本全件のオフライン走査と専用検査は成功。通常保存先の監査再確認はDB接続障害で未了。削除権限は既定で無効。",
+      "evidence": [{"recorded_at": "2026-12-12T02:32:00Z", "scope": "owner-postgres-graph-administration", "result": "failed", "reference": "PR #506。実保存先の初回audit_graph(limit=1)はHTTP503/unavailable。適用や削除は未実施。"}, {"recorded_at": "2026-12-12T03:30:58Z", "scope": "owner-postgres-graph-administration", "result": "partial", "reference": "PR #507/#509、main 0bcad87473e1、private配備886c688c。内部lock/旧Evidence/不正Assertionを原本から再現。専用20件と原本1117ノード/441関係のオフライン走査、全体CIが成功。初回・invalidate後fetchの非公開を確認。稼働DB接続不能のため現行auditを成功としない。"}]
     },
     {
       "id": "cloud_search_index", "title": "共有可能な記録のクラウド検索索引", "scope": "owner-shareable-resumable-hybrid-search-index",
       "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "active", "next_action": "verify",
-      "note": "共有可の検索用文章だけを対象に意味検索と並べ替えを配備。全件の索引対象走査と実索引作成、日本語検索の返却を確認。索引の全件処理は継続中で、一時的なDB失敗と残った期限付き処理を完了扱いしない。15分ごとの上限付き索引更新と日次の提出済み意味候補処理はクラウドで実行し、PCサービスは起動しない。通常ChatGPT接続への切替は別項目。",
+      "note": "共有可の検索用文章だけを対象に意味検索と並べ替えを配備。全件の索引対象走査と実索引作成、日本語検索の返却を確認。初期索引はDB障害で中断し、全件完了と扱わない。15分ごとの上限付き更新と日次の提出済み意味候補処理はクラウドで実行し、PCサービスは起動しない。通常ChatGPT接続への切替は別項目。",
       "evidence": [{"recorded_at": "2026-12-12T01:25:37Z", "scope": "owner-shareable-resumable-hybrid-search-index", "result": "partial", "reference": "PR #501、main 449eea8c009a。索引unit11件・index runtime6件・search runtime11件、合成PG17のtrigger/旧版無効化/共有範囲/排他/権限/再試行境界が成功。独立レビューで最後の試行の版変更による待機停止を修正。DB適用後も元1117ノード/441関係・public6表を保持し、作業表0/索引0、一般アプリとreaderの作業表権限なし。"}]
     },
     {

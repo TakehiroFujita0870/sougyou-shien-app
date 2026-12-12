@@ -6,12 +6,19 @@ import re
 _TYPES = frozenset({
     "DatabaseUnavailable", "GraphWriteError", "GraphReadNotFoundError",
     "GraphReadUnavailableError", "McpReadError", "McpWriteError",
-    "ResearchCampaignUnavailableError", "ValueError", "TypeError",
+    "ResearchCampaignUnavailableError", "GraphIndexUnavailable", "ValueError", "TypeError",
 })
 _OPERATIONS = frozenset({
     "search", "fetch", "fetch_idea_brief", "capture_asset", "capture_idea",
     "capture_source", "append_claim", "capture_evidence", "save_idea_brief",
     "append_research_finding", "audit_graph", "propose_graph_cleanup", "apply_graph_cleanup",
+    "search_index",
+})
+_ORIGIN_FILES = frozenset({
+    "database.py", "founder_graph_postgres_admin_read.py",
+    "founder_graph_postgres_brief_write.py", "founder_graph_postgres_workspace.py",
+    "founder_graph_source_decode.py", "founder_graph_mcp_research.py",
+    "founder_graph_postgres_index.py", "index_runtime.py",
 })
 
 
@@ -27,6 +34,12 @@ def record_mcp_failure(error, operation):
         if current is None or id(current) in seen:
             break
         seen.add(id(current))
+        trace = current.__traceback__
+        while trace is not None:
+            name = trace.tb_frame.f_code.co_filename.replace("\\", "/").rsplit("/", 1)[-1]
+            if name in _ORIGIN_FILES:
+                record["origin"] = f"{name}:{trace.tb_lineno}"
+            trace = trace.tb_next
         for argument in getattr(current, "args", ()):
             if isinstance(argument, Mapping):
                 state = argument.get("C")
