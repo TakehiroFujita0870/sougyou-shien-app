@@ -319,6 +319,24 @@ def test_claim_is_owner_locked_bounded_and_uses_fencing_token():
     claim_sql = next(sql for sql, _params in cursor.calls if sql == _CLAIM_QUEUE)
     assert "FOR UPDATE SKIP LOCKED" in claim_sql
     assert dict(cursor.calls[-1][1])["limit"] == 20
+    assert dict(cursor.calls[-1][1])["node_id"] is None
+
+
+def test_claim_specific_node_filters_before_limit_and_requires_single_item():
+    cursor = FakeCursor([[], [("read committed",)], [(OWNER, "idea-target", "b" * 32, 1)]])
+    port = PostgresGraphIndexPort(cursor, GraphFixture(()).fetch, owner_id=OWNER)
+
+    leases = port.claim_ready(lease_token="b" * 32, limit=1, node_id="idea-target")
+
+    assert leases == (IndexLease(OWNER, "idea-target", "b" * 32, 1),)
+    claim_sql, params = next((sql, params) for sql, params in cursor.calls if sql == _CLAIM_QUEUE)
+    assert claim_sql.index("node_id=%(node_id)s") < claim_sql.index("LIMIT %(limit)s")
+    assert dict(params)["node_id"] == "idea-target"
+
+    with pytest.raises(GraphIndexInvalidRequest):
+        port.claim_ready(lease_token="c" * 32, limit=2, node_id="idea-target")
+    with pytest.raises(GraphIndexInvalidRequest):
+        port.claim_ready(lease_token="c" * 32, limit=1, node_id=" idea-target ")
 
 
 def test_finish_requires_live_fence_and_upserts_within_the_owner_transaction():

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import database
 from diagnostics import record_mcp_failure
 from candidate_runtime import process_saved_brief
+from index_runtime import process_index_queue
 from admin_runtime import call_admin
 from search_mcp_runtime import search_mcp
 from asset_routes import (
@@ -285,6 +286,21 @@ async def _call_read(request: Any, env: Any, tool_name: str) -> RouteResponse:
         return _error(error)
 
 
+def _search_indexing_status(result: Any) -> str:
+    try:
+        if result.claimed == 0:
+            return "not_attempted"
+        if result.failed:
+            return "unavailable"
+        if result.indexed or result.unchanged:
+            return "indexed"
+        if result.removed:
+            return "not_indexable"
+        return "pending"
+    except Exception:
+        return "unavailable"
+
+
 async def _call_write(request: Any, env: Any, tool_name: str) -> RouteResponse:
     if request_method(request) != "POST":
         return RouteResponse({"code": "method_not_allowed"}, 405)
@@ -318,11 +334,35 @@ async def _call_write(request: Any, env: Any, tool_name: str) -> RouteResponse:
                     PostgresCitationWriteService(cursor, owner_id),
                 ))
                 receipt = writes.call(tool_name, payload, owner_id=owner_id)
-        # Commit the Markdown before attempting any candidate work. Even a
-        # database/processor failure below must never roll back that report.
+        # Commit the source record before indexing or candidate processing. A
+        # downstream failure must never roll back a successful user write.
+        search_status = "not_requested"
+        if tool_name in _WRITE_TOOLS and payload.get("egress_policy") == "shareable":
+            target_id = getattr(receipt, "target_id", None)
+            if (
+                isinstance(target_id, str) and target_id and target_id == target_id.strip()
+                and len(target_id) <= 200
+            ):
+                try:
+                    indexed = await process_index_queue(
+                        env,
+                        owner_id=database.OWNER_ID,
+                        limit=1,
+                        node_id=target_id,
+                    )
+                    search_status = _search_indexing_status(indexed)
+                except Exception:
+                    search_status = "unavailable"
+            else:
+                search_status = "unavailable"
+        # Briefs use their existing three-phase candidate processor and are
+        # intentionally not sent through the source-record search index path.
         if tool_name in _BRIEF_WRITE_TOOLS:
             receipt = await process_saved_brief(env, receipt, payload.get("relation_candidate_manifest"))
-        return RouteResponse(json_value(receipt))
+        body = json_value(receipt)
+        if tool_name in _WRITE_TOOLS and isinstance(body, dict):
+            body["search_indexing"] = {"status": search_status}
+        return RouteResponse(body)
     except Exception as error:
         record_mcp_failure(error, tool_name)
         return _error(error)

@@ -29,7 +29,7 @@ function quote(value) {
 function compile(query, values) {
   let result = query;
   for (const [key, value] of Object.entries(values)) {
-    result = result.replaceAll('%(' + key + ')s', typeof value === 'number' ? String(value) : quote(value));
+    result = result.replaceAll('%(' + key + ')s', value === null ? 'NULL' : typeof value === 'number' ? String(value) : quote(value));
   }
   if (/%\([a-z_]+\)s/.test(result)) throw new Error('unbound index query parameter');
   return result;
@@ -105,16 +105,50 @@ try {
       egress_policy,is_current,deleted,model_id,embedding)
       VALUES ('owner-mvp','runtime:index-source','index-source','source','synthetic public source',repeat('a',64),
         'shareable',true,false,'@cf/baai/bge-m3',${quote(vector)}::nebula_search_extensions.vector);
+    INSERT INTO nebula_graph.search_index_queue(owner_id,node_id,next_attempt_at)
+      VALUES ('owner-mvp','aaa-unrelated-ready',clock_timestamp()-interval '1 second');
     RESET ROLE;`);
   const leaseToken = 'a'.repeat(32);
-  const claimValues = { owner_id: 'owner-mvp', lease_token: leaseToken, limit: 20, lease_seconds: 300, max_attempts: 5 };
+  const claimValues = { owner_id: 'owner-mvp', lease_token: leaseToken, limit: 1, lease_seconds: 300, max_attempts: 5, node_id: 'index-source' };
   const claim = compile(queries.get('_CLAIM_QUEUE'), claimValues);
   const claimed = rows(`BEGIN; SET ROLE nebula_graph_writer;
     SELECT pg_advisory_xact_lock(hashtextextended('nebula-write:owner-mvp',0));
     ${claim}; COMMIT;`);
   if (claimed.length !== 1 || !claimed[0].includes(`|index-source|${leaseToken}|1`)) {
-    throw new Error('bounded queue claim did not fence and lease the pending source');
+    throw new Error('targeted claim did not select the requested source before the older unrelated queue item');
   }
+  const unrelated = rows("SELECT status FROM nebula_graph.search_index_queue WHERE owner_id='owner-mvp' AND node_id='aaa-unrelated-ready';");
+  if (unrelated.length !== 1 || unrelated[0] !== 'pending') {
+    throw new Error('targeted claim leased an unrelated ready item');
+  }
+  sql("SET ROLE nebula_graph_writer; DELETE FROM nebula_graph.search_index_queue WHERE node_id='aaa-unrelated-ready'; RESET ROLE;");
+  const replayClaim = compile(queries.get('_CLAIM_QUEUE'), {
+    owner_id: 'owner-mvp', lease_token: 'b'.repeat(32), limit: 1, lease_seconds: 300,
+    max_attempts: 5, node_id: 'index-source',
+  });
+  const leasedReplay = rows(`BEGIN; SET ROLE nebula_graph_writer;
+    SELECT pg_advisory_xact_lock(hashtextextended('nebula-write:owner-mvp',0));
+    ${replayClaim}; COMMIT;`);
+  const liveLease = rows("SELECT status || '|' || lease_token || '|' || attempts::text FROM nebula_graph.search_index_queue WHERE node_id='index-source';");
+  if (leasedReplay.length || liveLease[0] !== `leased|${leaseToken}|1`) {
+    throw new Error('targeted replay reclaimed a live lease');
+  }
+  sql(`SET ROLE nebula_graph_writer;
+    INSERT INTO nebula_graph.search_index_queue(owner_id,node_id,status,attempts,last_error_code)
+      VALUES ('owner-mvp','terminal-target','failed',5,'ai_unavailable');
+    RESET ROLE;`);
+  const terminalClaim = compile(queries.get('_CLAIM_QUEUE'), {
+    owner_id: 'owner-mvp', lease_token: 'c'.repeat(32), limit: 1, lease_seconds: 300,
+    max_attempts: 5, node_id: 'terminal-target',
+  });
+  const terminalReplay = rows(`BEGIN; SET ROLE nebula_graph_writer;
+    SELECT pg_advisory_xact_lock(hashtextextended('nebula-write:owner-mvp',0));
+    ${terminalClaim}; COMMIT;`);
+  const terminalState = rows("SELECT status || '|' || attempts::text || '|' || last_error_code FROM nebula_graph.search_index_queue WHERE node_id='terminal-target';");
+  if (terminalReplay.length || terminalState[0] !== 'failed|5|ai_unavailable') {
+    throw new Error('targeted replay reopened a terminal failed item');
+  }
+  sql("SET ROLE nebula_graph_writer; DELETE FROM nebula_graph.search_index_queue WHERE node_id='terminal-target'; RESET ROLE;");
   const privateSource = record('runtime:index-source', 'index-source', 'source', { egress: 'local_only' });
   sql(`SET ROLE nebula_graph_writer;
     INSERT INTO nebula_graph.aggregate_snapshots(element_id,snapshot_sequence,record)
@@ -217,7 +251,7 @@ try {
   for (let attempt = 1; attempt <= 5; attempt++) {
     const token = String(attempt).repeat(32);
     const attemptClaim = compile(queries.get('_CLAIM_QUEUE'), {
-      owner_id: 'owner-mvp', lease_token: token, limit: 1, lease_seconds: 300, max_attempts: 5,
+      owner_id: 'owner-mvp', lease_token: token, limit: 1, lease_seconds: 300, max_attempts: 5, node_id: null,
     });
     const attemptRows = rows(`BEGIN; SET ROLE nebula_graph_writer;
       SELECT pg_advisory_xact_lock(hashtextextended('nebula-write:owner-mvp',0));

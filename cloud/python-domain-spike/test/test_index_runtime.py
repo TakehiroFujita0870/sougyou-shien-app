@@ -47,6 +47,7 @@ class FakeDatabase:
         self.active = 0
         self.transactions: list[bool] = []
         self.leases: tuple[IndexLease, ...] = ()
+        self.claimed_node_ids: list[str | None] = []
         self.preparations: dict[str, IndexPreparation] = {}
         self.outcomes: dict[str, str] = {}
         self.finish_calls = []
@@ -70,11 +71,13 @@ class FakePort:
         self.database = cursor.database
         self.owner_id = owner_id
 
-    def claim_ready(self, *, lease_token, limit):
+    def claim_ready(self, *, lease_token, limit, node_id=None):
         assert self.database.active == 1
         assert self.database.transactions[-1] is True
-        assert len(self.database.leases) <= limit
-        return self.database.leases
+        self.database.claimed_node_ids.append(node_id)
+        leases = tuple(lease for lease in self.database.leases if node_id is None or lease.node_id == node_id)
+        assert len(leases) <= limit
+        return leases
 
     def prepare_index_document(self, node_id):
         assert self.database.active == 1
@@ -196,6 +199,64 @@ class IndexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(GraphIndexInvalidRequest):
             await index_runtime.process_index_queue(self.env, owner_id=OWNER, limit=True, database=self.database)
         self.assertEqual(self.database.transactions, [])
+
+    async def test_targeted_claim_only_processes_the_fixed_node_after_closing_database_for_ai(self):
+        target = IndexLease(OWNER, "idea-target", "e" * 32, 1)
+        unrelated = IndexLease(OWNER, "idea-unrelated", "f" * 32, 1)
+        self.database.leases = (unrelated, target)
+        self.database.preparations = {
+            "idea-target": IndexPreparation(document("idea-target", "shareable target"), False),
+        }
+
+        result = await index_runtime.process_index_queue(
+            self.env, owner_id=OWNER, node_id="idea-target", limit=1, database=self.database,
+            input_converter=lambda value: value, output_converter=lambda value: value,
+        )
+
+        self.assertEqual(self.database.claimed_node_ids, ["idea-target"])
+        self.assertEqual((result.claimed, result.indexed), (1, 1))
+        self.assertEqual([item[0] for item in self.ai.calls], [index_runtime.MODEL_IDS["query_embedding"]])
+        self.assertEqual([item[0].node_id for item in self.database.finish_calls], ["idea-target"])
+        self.assertEqual(self.database.active, 0)
+
+    async def test_completed_target_without_a_queue_row_is_a_noop(self):
+        result = await index_runtime.process_index_queue(
+            self.env, owner_id=OWNER, node_id="idea-already-indexed", limit=1, database=self.database,
+        )
+        self.assertEqual((result.claimed, result.indexed, result.failed), (0, 0, 0))
+        self.assertEqual(self.ai.calls, [])
+        self.assertEqual(self.database.claimed_node_ids, ["idea-already-indexed"])
+
+    async def test_invalid_targeted_claim_does_not_open_database_or_call_ai(self):
+        for node_id, limit in ((" idea-target", 1), ("idea-target", 2), ("x" * 201, 1)):
+            with self.subTest(node_id=node_id, limit=limit), self.assertRaises(GraphIndexInvalidRequest):
+                await index_runtime.process_index_queue(
+                    self.env, owner_id=OWNER, node_id=node_id, limit=limit, database=self.database,
+                )
+        self.assertEqual(self.database.transactions, [])
+        self.assertEqual(self.ai.calls, [])
+
+    async def test_database_failure_is_safely_diagnosed_before_becoming_generic(self):
+        error = RuntimeError({"C": "42501", "M": "private database text and node-id"})
+
+        class BrokenDatabase(FakeDatabase):
+            def cursor_transaction(self, _env, *, write=False):
+                @asynccontextmanager
+                async def transaction():
+                    raise error
+                    yield FakeCursor(self)
+                return transaction()
+
+        database = BrokenDatabase()
+        with patch.object(index_runtime, "record_mcp_failure") as diagnostic:
+            with self.assertRaises(GraphIndexUnavailable) as caught:
+                await index_runtime.process_index_queue(
+                    self.env, owner_id=OWNER, node_id="idea-target", database=database,
+                )
+
+        self.assertEqual(diagnostic.call_args.args, (error, "search_index"))
+        self.assertNotIn("private database text", str(caught.exception))
+        self.assertEqual(self.ai.calls, [])
 
 
 if __name__ == "__main__":
