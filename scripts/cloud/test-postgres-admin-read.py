@@ -82,6 +82,31 @@ def insert_node(cursor, owner_id, node, *, extra_properties=None):
     )
 
 
+def insert_imported_internal_locks(cursor, chunk_id, locks):
+    rows = []
+    for element_id, label, properties in locks:
+        record = {
+            "element_id": element_id,
+            "record_type": "node",
+            "labels": [label],
+            "properties": properties,
+        }
+        raw_line = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        rows.append((element_id, raw_line))
+
+    chunk_bytes = ("\n".join(raw_line for _element_id, raw_line in rows) + "\n").encode("utf-8")
+    cursor.execute(
+        "INSERT INTO nebula_graph.import_chunks(id,kind,content_hash,bytes,records,applied) "
+        "VALUES(%s,'nodes',%s,%s,%s,true)",
+        (chunk_id, sha256(chunk_bytes).hexdigest(), len(chunk_bytes), len(rows)),
+    )
+    for element_id, raw_line in rows:
+        cursor.execute(
+            "INSERT INTO nebula_graph.nodes(element_id,import_chunk_id,raw_line) VALUES(%s,%s,%s)",
+            (element_id, chunk_id, raw_line),
+        )
+
+
 def fetch_rows(cursor):
     def run(sql, params):
         cursor.execute(sql, params)
@@ -245,6 +270,21 @@ def main():
             egress_policy=EgressPolicy.SHAREABLE,
             provenance=synthetic,
         ))
+        # These lock nodes represent imported Neo4j source rows. They have no
+        # logical node id, so seed them in the raw import table rather than
+        # weakening the runtime_nodes identity constraints.
+        insert_imported_internal_locks(seed_cursor, "nodes-900601", [
+            (
+                "lock:assertion-family:synthetic",
+                "FounderGraphAssertionFamilyLock",
+                {"owner_id": OWNER, "family_key": "synthetic-family"},
+            ),
+            (
+                "lock:job-queue:synthetic",
+                "FounderGraphJobQueueLock",
+                {"owner_id": OWNER, "version": 0},
+            ),
+        ])
         # Add an out-of-scope owner record as the database owner. The adapter's
         # owner predicate and RLS must both keep it outside this inventory.
         foreign = runtime_node_record(OTHER_OWNER, "admin-foreign-claim", ("Claim",), node_properties(Claim(
