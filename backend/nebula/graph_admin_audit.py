@@ -19,6 +19,9 @@ COLLECTIONS = ("nodes", "edges", "isolated", "semantic_isolated", "low_degree", 
 
 def inventory(writes, *, tx=None):
     """Read without the visual browser's 500-node ceiling. Payloads stay internal."""
+    read_admin_inventory = getattr(writes, "read_admin_inventory", None)
+    if callable(read_admin_inventory):
+        return read_admin_inventory()
     gateway = getattr(writes, "gateway", None)
     if gateway is None:
         snapshot = writes.read_snapshot()
@@ -70,6 +73,9 @@ def synthetic_provenance(payload):
 
 
 def legacy_relations(writes):
+    read_admin_legacy_relations = getattr(writes, "read_admin_legacy_relations", None)
+    if callable(read_admin_legacy_relations):
+        return read_admin_legacy_relations()
     gateway = getattr(writes, "gateway", None)
     if gateway is None:
         return [json_value(r) for r in writes.read_snapshot().relations]

@@ -1,0 +1,427 @@
+"""Owner-scoped full inventory and canonical relation reads for graph admin."""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
+from datetime import datetime
+from enum import Enum
+import json
+from typing import Any
+
+from .founder_graph import (
+    NodeType,
+)
+from .founder_graph_neo4j import Neo4jGraphGateway
+from .founder_graph_neo4j_idea_brief import _decode_persisted_idea_brief
+from .founder_graph_neo4j_read import parse_node_payload
+from .founder_graph_postgres_brief_read import PostgresGraphBriefReadService
+from .founder_graph_postgres_mcp_read import PostgresGraphReadPort
+from .founder_graph_postgres_search import _decode_node, _node_row, _record
+from .founder_graph_source_decode import _EMBEDDING_PROPERTY_KINDS, _validate_embedding_properties
+from .founder_graph_read import (
+    GraphReadError,
+    GraphReadNotFoundError,
+    GraphReadService,
+    GraphReadUnavailableError,
+    RelationPathStep,
+)
+from .founder_graph_read_contract import FIELD_ALLOWLIST, NON_CURRENT_STATUSES
+from .founder_graph_write import GraphReadSnapshot
+
+
+_PAGE_SIZE = 1000
+_NODE_PAGE = """SELECT n.element_id,n.record::text AS record
+FROM nebula_graph.read_nodes n
+WHERE n.record->'properties'->>'owner_id'=%(owner_id)s
+  AND n.element_id>%(after)s
+ORDER BY n.element_id
+LIMIT %(limit)s"""
+_EDGE_PAGE = """SELECT r.element_id AS edge_element_id,
+       r.source_element_id,r.target_element_id,r.record::text AS edge_record,
+       s.record::text AS source_record,t.record::text AS target_record
+FROM nebula_graph.read_relationships r
+JOIN nebula_graph.read_nodes s ON s.element_id=r.source_element_id
+JOIN nebula_graph.read_nodes t ON t.element_id=r.target_element_id
+WHERE s.record->'properties'->>'owner_id'=%(owner_id)s
+  AND t.record->'properties'->>'owner_id'=%(owner_id)s
+  AND (r.record->'properties'->>'owner_id' IS NULL
+       OR r.record->'properties'->>'owner_id'=%(owner_id)s)
+  AND r.element_id>%(after)s
+ORDER BY r.element_id
+LIMIT %(limit)s"""
+
+
+class _SnapshotReadPort:
+    """The small snapshot contract GraphReadService needs for one assertion."""
+
+    def __init__(self, owner_id: str) -> None:
+        self.owner_id = owner_id
+        self.snapshot: GraphReadSnapshot | None = None
+
+    def read_snapshot(self) -> GraphReadSnapshot:
+        if self.snapshot is None:
+            raise GraphReadUnavailableError("admin graph snapshot is unavailable")
+        return self.snapshot
+
+
+def _decode_record(raw: Any, *, expected_type: str, element_id: Any) -> Mapping[str, Any]:
+    try:
+        record = json.loads(raw) if isinstance(raw, str) else raw
+    except (TypeError, ValueError):
+        raise GraphReadNotFoundError("admin graph record was not found") from None
+    expected_keys = (
+        {"element_id", "record_type", "labels", "properties"}
+        if expected_type == "node"
+        else {"element_id", "record_type", "type", "start_node_element_id", "end_node_element_id", "properties"}
+    )
+    if (
+        not isinstance(record, Mapping)
+        or set(record) != expected_keys
+        or record.get("record_type") != expected_type
+        or record.get("element_id") != element_id
+        or not isinstance(record.get("properties"), Mapping)
+    ):
+        raise GraphReadNotFoundError("admin graph record was not found")
+    return record
+
+
+def _brief_from_record(record: Mapping[str, Any], owner_id: str):
+    properties = record["properties"]
+    labels = record["labels"]
+    if (
+        not isinstance(labels, list)
+        or len(labels) != len(set(labels))
+        or set(labels) not in ({"IdeaBriefVersion"}, {"IdeaBriefVersion", "FounderGraphSearchable"})
+        or properties.get("node_type") not in (None, "idea_brief_version")
+    ):
+        raise GraphReadNotFoundError("admin graph record was not found")
+    try:
+        return _decode_persisted_idea_brief({
+            "id": properties.get("id"),
+            "owner_id": properties.get("owner_id"),
+            "node_type": properties.get("node_type"),
+            "revision": properties.get("revision"),
+            "idea_lineage_root_id": properties.get("idea_lineage_root_id"),
+            "supersedes_id": properties.get("supersedes_id"),
+            "payload_json": properties.get("payload_json"),
+        }, owner_id=owner_id, legacy_label_checked=True)
+    except Exception:
+        raise GraphReadNotFoundError("admin graph record was not found") from None
+
+
+def _decode_hidden_node(record: Any, *, owner_id: str, raw_status: str) -> Any:
+    """Use the existing strict decoder while retaining hidden history status."""
+    envelope = dict(record.envelope)
+    properties = dict(record.properties)
+    payload = parse_node_payload(_node_row(record))
+    if payload.get("status") != raw_status or properties.get("status") != raw_status:
+        raise GraphReadNotFoundError("admin graph record was not found")
+    kind = properties.get("node_type")
+    try:
+        node_type = NodeType(kind)
+        original_search_text = _search_text(node_type, payload)
+        if properties.get("search_text") != original_search_text:
+            raise ValueError("persisted search projection differs")
+        # Validate every stored embedding field against the untouched status
+        # and canonical search projection before building a temporary active
+        # record for the current-node decoder.
+        _validate_embedding_properties(properties, original_search_text)
+    except Exception:
+        raise GraphReadNotFoundError("admin graph record was not found") from None
+    temporary_status = "inferred" if kind == NodeType.RELATION_ASSERTION.value else "active"
+    payload["status"] = temporary_status
+    properties["status"] = temporary_status
+    properties["search_text"] = _search_text(node_type, payload)
+    for name in _EMBEDDING_PROPERTY_KINDS:
+        properties.pop(name, None)
+    properties["payload_json"] = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    )
+    envelope["properties"] = properties
+    adjusted = _record(envelope, expected_type="node", element_id=record.element_id)
+    node, _view = _decode_node(adjusted, owner_id)
+    status_value = getattr(node, "status", None)
+    try:
+        original_status = type(status_value)(raw_status) if isinstance(status_value, Enum) else raw_status
+        return replace(node, status=original_status)
+    except (TypeError, ValueError):
+        raise GraphReadNotFoundError("admin graph record was not found") from None
+
+
+def _search_text(node_type: NodeType, payload: Mapping[str, Any]) -> str:
+    searchable_fields = FIELD_ALLOWLIST[node_type]
+    return " ".join(str(payload[name]) for name in searchable_fields if name in payload)[:16_000]
+
+
+class PostgresGraphAdminReadPort:
+    """Complete owner inventory plus the existing shareable read projections.
+
+    The caller supplies a callback bound to one existing transaction cursor. A
+    read-only audit can use REPEATABLE READ; a write composition can use its
+    READ COMMITTED cursor after taking the owner lock. This port never opens,
+    commits, or retains a database connection. Inventory pages are keyed by
+    element identity and remain internal to the request.
+    """
+
+    def __init__(
+        self,
+        fetch_rows: Callable[[str, Mapping[str, Any]], Sequence[Mapping[str, Any]]],
+        *,
+        owner_id: str,
+        transaction_cursor: Any | None = None,
+    ) -> None:
+        if not callable(fetch_rows):
+            raise TypeError("fetch_rows must be callable")
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise ValueError("owner_id is required")
+        self._fetch_rows = fetch_rows
+        self._owner_id = owner_id.strip()
+        self.transaction_cursor = transaction_cursor
+        self._fetcher = PostgresGraphReadPort(fetch_rows, owner_id=self._owner_id)
+        self._brief_reader = PostgresGraphBriefReadService(fetch_rows, owner_id=self._owner_id)
+        self._snapshot_port = _SnapshotReadPort(self._owner_id)
+        self._graph_reads = GraphReadService(self._snapshot_port)
+        self._cache: tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...], tuple[Any, ...]] | None = None
+        self._assertion_results: dict[str, RelationPathStep | None] = {}
+
+    @property
+    def owner_id(self) -> str:
+        return self._owner_id
+
+    def invalidate(self) -> None:
+        """Drop request-local inventory after a same-transaction cleanup write."""
+        self._cache = None
+        self._snapshot_port.snapshot = None
+        self._assertion_results.clear()
+
+    def inventory(self) -> tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...]]:
+        payloads, edges, _legacy = self._load_inventory()
+        return payloads, edges
+
+    def legacy_relations(self) -> list[dict[str, Any]]:
+        return [dict(row) for row in self._load_inventory()[2]]
+
+    def fetch(self, node_id: str, *, owner_id: str):
+        return self._fetcher.fetch(node_id, owner_id=owner_id)
+
+    def fetch_idea_brief(self, idea_id: str, *, owner_id: str) -> dict[str, Any]:
+        return self._brief_reader.fetch_idea_brief(idea_id, owner_id=owner_id)
+
+    def fetch_relation_assertion(self, node_id: str, *, owner_id: str) -> RelationPathStep:
+        if owner_id != self._owner_id:
+            raise GraphReadNotFoundError("node was not found")
+        self._load_inventory()
+        try:
+            result = self._assertion_results.get(node_id, ...)
+            if result is ...:
+                result = self._graph_reads.fetch_relation_assertion(node_id, owner_id=owner_id)
+                self._assertion_results[node_id] = result
+            if result is None:
+                raise GraphReadNotFoundError("node was not found")
+            return result
+        except GraphReadNotFoundError:
+            self._assertion_results[node_id] = None
+            raise
+
+    def _load_inventory(
+        self,
+    ) -> tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...], tuple[Any, ...]]:
+        if self._cache is not None:
+            return self._cache
+
+        payloads: dict[str, dict[str, Any]] = {}
+        typed_nodes: dict[str, Any] = {}
+        briefs_by_root: dict[str, list[Any]] = {}
+        element_to_identity: dict[str, str] = {}
+        identity_to_element: dict[str, str] = {}
+        after = ""
+        while True:
+            rows = self._rows(_NODE_PAGE, {
+                "owner_id": self._owner_id, "after": after, "limit": _PAGE_SIZE,
+            })
+            if len(rows) > _PAGE_SIZE:
+                raise GraphReadUnavailableError("Postgres admin inventory exceeded its page bound")
+            previous = after
+            for row in rows:
+                element_id = row.get("element_id")
+                record = _decode_record(row.get("record"), expected_type="node", element_id=element_id)
+                properties = record["properties"]
+                labels = record["labels"]
+                identity = properties.get("id")
+                if (
+                    type(element_id) is not str or not element_id or element_id <= previous
+                    or not isinstance(labels, list)
+                    or any(type(label) is not str or not label for label in labels)
+                    or len(labels) != len(set(labels))
+                    or properties.get("owner_id") != self._owner_id
+                    or type(identity) is not str or not identity
+                    or identity in identity_to_element
+                ):
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                previous = element_id
+                element_to_identity[element_id] = identity
+                identity_to_element[identity] = element_id
+                raw_kind = properties.get("node_type")
+                if raw_kind is None and "IdeaBriefVersion" not in labels:
+                    continue
+                kind = "idea_brief_version" if raw_kind is None else raw_kind
+                if kind == "idea_brief_version":
+                    brief = _brief_from_record(record, self._owner_id)
+                    if brief.id != identity or brief.owner_id != self._owner_id:
+                        raise GraphReadNotFoundError("admin graph record was not found")
+                    payload = parse_node_payload({"payload_json": properties.get("payload_json")})
+                    payloads[identity] = dict(payload, node_type=kind)
+                    briefs_by_root.setdefault(brief.idea_lineage_root_id, []).append(brief)
+                    continue
+                try:
+                    node_type = NodeType(kind)
+                    label = Neo4jGraphGateway.label_for(node_type)
+                except (TypeError, ValueError):
+                    raise GraphReadNotFoundError("admin graph record was not found") from None
+                if set(labels) not in ({label}, {label, "FounderGraphSearchable"}):
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                decoded_record = _record(record, expected_type="node", element_id=element_id)
+                row_values = _node_row(decoded_record)
+                payload = parse_node_payload(row_values)
+                if (
+                    payload.get("owner_id") != self._owner_id
+                    or payload.get("id") != identity
+                    or payload.get("status") != properties.get("status")
+                    or payload.get("egress_policy") != properties.get("egress_policy")
+                ):
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                if kind != node_type.value:
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                try:
+                    node, _view = _decode_node(decoded_record, self._owner_id)
+                except GraphReadNotFoundError:
+                    status = properties.get("status")
+                    if not isinstance(status, str) or status not in NON_CURRENT_STATUSES:
+                        raise
+                    node = _decode_hidden_node(decoded_record, owner_id=self._owner_id, raw_status=status)
+                if getattr(node, "id", None) != identity or getattr(node, "owner_id", None) != self._owner_id:
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                payloads[identity] = dict(payload, node_type=kind)
+                typed_nodes[identity] = node
+            if not rows:
+                break
+            after = previous
+
+        for root_id, history in briefs_by_root.items():
+            history.sort(key=lambda brief: (brief.revision, brief.id))
+            if len({item.id for item in history}) != len(history):
+                raise GraphReadNotFoundError("admin graph record was not found")
+            Neo4jGraphGateway._validate_idea_brief_chain(tuple(history), root_id)
+
+        edges: list[tuple[str, str, str]] = []
+        edge_ids: set[str] = set()
+        legacy: list[dict[str, Any]] = []
+        after = ""
+        while True:
+            rows = self._rows(_EDGE_PAGE, {
+                "owner_id": self._owner_id, "after": after, "limit": _PAGE_SIZE,
+            })
+            if len(rows) > _PAGE_SIZE:
+                raise GraphReadUnavailableError("Postgres admin inventory exceeded its page bound")
+            previous = after
+            for row in rows:
+                edge_id = row.get("edge_element_id")
+                if type(edge_id) is not str or not edge_id or edge_id <= previous or edge_id in edge_ids:
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                previous = edge_id
+                edge = _decode_record(row.get("edge_record"), expected_type="relationship", element_id=edge_id)
+                properties = edge["properties"]
+                relation_owner = properties.get("owner_id")
+                if relation_owner not in (None, self._owner_id):
+                    continue
+                source_element = row.get("source_element_id")
+                target_element = row.get("target_element_id")
+                if (
+                    edge.get("start_node_element_id") != source_element
+                    or edge.get("end_node_element_id") != target_element
+                    or element_to_identity.get(source_element) is None
+                    or element_to_identity.get(target_element) is None
+                    or not isinstance(edge.get("type"), str) or not edge["type"]
+                ):
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                source_record = _decode_record(
+                    row.get("source_record"), expected_type="node", element_id=source_element,
+                )
+                target_record = _decode_record(
+                    row.get("target_record"), expected_type="node", element_id=target_element,
+                )
+                if (
+                    source_record["properties"].get("owner_id") != self._owner_id
+                    or target_record["properties"].get("owner_id") != self._owner_id
+                    or source_record["properties"].get("id") != element_to_identity[source_element]
+                    or target_record["properties"].get("id") != element_to_identity[target_element]
+                ):
+                    raise GraphReadNotFoundError("admin graph record was not found")
+                edge_ids.add(edge_id)
+                source_id = element_to_identity[source_element]
+                target_id = element_to_identity[target_element]
+                relation = edge["type"]
+                edges.append((source_id, relation, target_id))
+                if properties.get("status") is not None:
+                    legacy.append(self._legacy_relation(edge, source_id, target_id))
+            if not rows:
+                break
+            after = previous
+
+        latest_briefs = tuple(
+            (root_id, max(history, key=lambda brief: (brief.revision, brief.id)))
+            for root_id, history in sorted(briefs_by_root.items()) if history
+        )
+        self._snapshot_port.snapshot = GraphReadSnapshot(
+            nodes=tuple(typed_nodes.values()), relations=(), structural_edges=tuple(edges),
+            idea_briefs=tuple(brief for history in briefs_by_root.values() for brief in history),
+            latest_idea_briefs=latest_briefs,
+        )
+        self._cache = payloads, tuple(edges), tuple(legacy)
+        return self._cache
+
+    @staticmethod
+    def _legacy_relation(edge: Mapping[str, Any], source_id: str, target_id: str) -> dict[str, Any]:
+        properties = edge["properties"]
+        relation = edge.get("type")
+        status = properties.get("status")
+        evidence = properties.get("evidence_ids_json", "[]")
+        if isinstance(evidence, str):
+            try:
+                evidence = json.loads(evidence)
+            except (TypeError, ValueError):
+                raise GraphReadNotFoundError("admin graph record was not found") from None
+        if (
+            not isinstance(relation, str) or not relation
+            or not isinstance(status, str)
+            or not isinstance(evidence, (list, tuple))
+            or any(type(identity) is not str or not identity for identity in evidence)
+        ):
+            raise GraphReadNotFoundError("admin graph record was not found")
+        expiry = properties.get("expires_at")
+        if expiry is not None:
+            if not isinstance(expiry, str):
+                raise GraphReadNotFoundError("admin graph record was not found")
+            try:
+                parsed = datetime.fromisoformat(expiry.replace("Z", "+00:00"))
+            except ValueError:
+                raise GraphReadNotFoundError("admin graph record was not found") from None
+            if parsed.tzinfo is None or parsed.utcoffset() is None:
+                raise GraphReadNotFoundError("admin graph record was not found")
+        return {
+            "id": edge.get("element_id"), "source_id": source_id, "target_id": target_id,
+            "relation": relation, "status": status, "expires_at": expiry,
+            "evidence_ids": list(evidence),
+        }
+
+    def _rows(self, sql: str, params: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:
+        try:
+            rows = tuple(self._fetch_rows(sql, params))
+        except Exception:
+            raise GraphReadUnavailableError("Postgres admin read is unavailable") from None
+        if any(not isinstance(row, Mapping) for row in rows):
+            raise GraphReadUnavailableError("Postgres admin read returned invalid rows")
+        return rows
+
+
+__all__ = ["PostgresGraphAdminReadPort"]

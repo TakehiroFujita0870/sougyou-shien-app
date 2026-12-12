@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from typing import Any
 from urllib.parse import urlsplit
 
 import database
 from candidate_runtime import process_saved_brief
+from admin_runtime import call_admin
 from search_mcp_runtime import search_mcp
 from asset_routes import (
     InvalidRequest,
@@ -27,6 +29,7 @@ from nebula.founder_graph_postgres_brief_read import PostgresGraphBriefReadServi
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
 from nebula.founder_graph_postgres_citation_write import PostgresCitationWriteService
 from nebula.founder_graph_postgres_mcp_read import PostgresGraphReadPort
+from nebula.graph_admin_mcp import definitions as graph_admin_definitions
 from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError, GraphReadTimeoutError, GraphReadUnavailableError
 
 
@@ -35,6 +38,8 @@ MAX_MCP_HTTP_BODY_BYTES = 1024 * 1024
 _READ_TOOLS = frozenset({"search", "fetch", "fetch_idea_brief"})
 _WRITE_TOOLS = frozenset({"capture_asset", "capture_idea", "capture_source", "append_claim", "capture_evidence"})
 _BRIEF_WRITE_TOOLS = frozenset({"save_idea_brief", "append_research_finding"})
+_ADMIN_READ_TOOLS = frozenset({"audit_graph", "propose_graph_cleanup"})
+_ADMIN_WRITE_TOOLS = frozenset({"apply_graph_cleanup"})
 
 
 class _CatalogPort:
@@ -97,6 +102,11 @@ def _definitions() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     ):
         raise RuntimeError("MCP tool definitions are incomplete")
     write_tools.extend(brief_tools)
+    admin = tuple(json_value(item) for item in graph_admin_definitions())
+    if {item["name"] for item in admin} != _ADMIN_READ_TOOLS | _ADMIN_WRITE_TOOLS:
+        raise RuntimeError("admin MCP tool definitions are incomplete")
+    read_tools.extend(item for item in admin if item["name"] in _ADMIN_READ_TOOLS)
+    write_tools.extend(item for item in admin if item["name"] in _ADMIN_WRITE_TOOLS)
     return read_tools, write_tools
 
 
@@ -134,7 +144,7 @@ def _without_schema_composition(schema: Mapping[str, Any]) -> dict[str, Any]:
     """Translate the canonical schema's const/union keywords for the HTTP validator."""
     result: dict[str, Any] = {}
     for key, value in schema.items():
-        if key in {"const", "oneOf", "anyOf"}:
+        if key in {"const", "oneOf", "anyOf", "default", "uniqueItems"}:
             continue
         if key == "properties" and isinstance(value, Mapping):
             result[key] = {
@@ -166,6 +176,10 @@ def _validate_http_schema(value: Any, schema: Mapping[str, Any], *, depth: int =
     if depth > 24:
         raise InvalidRequest()
     _validate_schema(value, _without_schema_composition(schema))
+    if schema.get("uniqueItems") is True and isinstance(value, list):
+        encodings = [json.dumps(item, sort_keys=True, separators=(",", ":"), allow_nan=False) for item in value]
+        if len(set(encodings)) != len(encodings):
+            raise InvalidRequest()
     if "const" in schema:
         constant = schema["const"]
         if value != constant or type(value) is not type(constant):
@@ -212,6 +226,8 @@ def _error(error: BaseException) -> RouteResponse:
     if isinstance(error, GraphReadError):
         return RouteResponse({"code": "invalid_request"}, 400)
     if isinstance(error, McpReadError):
+        if error.code == "permission_denied":
+            return RouteResponse({"code": "forbidden"}, 403)
         if error.code == "not_found":
             return RouteResponse({"code": "not_found"}, 404)
         if error.code == "read_timeout":
@@ -253,6 +269,8 @@ async def _call_read(request: Any, env: Any, tool_name: str) -> RouteResponse:
     try:
         if tool_name == "search":
             return RouteResponse(await search_mcp(env, payload, owner_id=database.OWNER_ID))
+        if tool_name in _ADMIN_READ_TOOLS:
+            return RouteResponse(json_value(await call_admin(env, tool_name, payload, owner_id=database.OWNER_ID)))
         async with database.cursor_transaction(env, write=False) as cursor:
             fetch_rows = _fetch_rows(cursor)
             owner_id = database.OWNER_ID
@@ -282,6 +300,8 @@ async def _call_write(request: Any, env: Any, tool_name: str) -> RouteResponse:
     except Exception:
         return RouteResponse({"code": "unavailable"}, 503)
     try:
+        if tool_name in _ADMIN_WRITE_TOOLS:
+            return RouteResponse(json_value(await call_admin(env, tool_name, payload, owner_id=database.OWNER_ID)))
         async with database.cursor_transaction(env, write=True) as cursor:
             owner_id = database.OWNER_ID
             if tool_name in _BRIEF_WRITE_TOOLS:
