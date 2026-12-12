@@ -4,6 +4,7 @@ import database
 from asset_routes import request_method, route_asset_request
 from backup_routes import route_backup_request
 from idea_routes import route_idea_request
+from index_routes import route_index_request
 from mcp_routes import route_mcp_request
 from nebula.founder_graph import Asset, AssetKind
 from nebula.founder_graph_mcp import McpReadSurface
@@ -54,7 +55,7 @@ class Default(WorkerEntrypoint):
             return Response(backup_response, headers={"content-type": "application/x-ndjson", "cache-control": "no-store"})
         if backup_response is not None:
             return Response.json(backup_response.body, status=backup_response.status, headers=dict(backup_response.headers))
-        for route in (route_mcp_request, route_asset_request, route_idea_request):
+        for route in (route_mcp_request, route_asset_request, route_idea_request, route_index_request):
             route_response = await route(request, getattr(self, "env", None))
             if route_response is not None:
                 return Response.json(

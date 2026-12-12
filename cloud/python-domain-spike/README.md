@@ -22,8 +22,10 @@ for bounded retry. Replays return the durable job's actual state, including
 when the optional manifest is omitted. Unknown processing outcomes are reported
 as unavailable rather than guessed success or pending. Without a manifest, an
 unprepared job stays pending without consuming an attempt.
-Campaign/Run/admin tools, `save_researched_idea_brief`, and search remain
+Campaign/Run/admin tools and `save_researched_idea_brief` remain
 unadvertised until their respective HTTP composition is implemented.
+The `search` tool uses the asynchronous hybrid search runtime and renders its
+result through the existing MCP projection in the final read-only snapshot.
 General MCP input is bounded to
 1 MiB; Asset UI input remains 32 KiB. No route has a public deployment URL.
 The gateway must authenticate the owner and apply its browser CSRF check before
@@ -58,13 +60,15 @@ sha256sum ../../backend/nebula/founder_graph_postgres_read.py python_modules/neb
 The Wrangler config disables `workers.dev` and preview URLs and declares no
 public route. The internal caller uses a service binding.
 
-The Postgres search adapter is not advertised yet. Its async caller must inject
+The Postgres search runtime injects
 `lexical.japanese_lexical_query` to preserve the accepted Japanese word-union
 query, rather than treating a Japanese sentence as one quoted phrase. `/spike`
 reports `lexical_api_smoke` for a fixed synthetic query, without AI or DB access;
 ICU dictionaries may place word boundaries differently from Node, so this smoke
 checks useful words rather than exact segmentation. Verify it in the actual
-Python Worker before activation. Index population and
+Python Worker before activation. Internal owner-only `POST /search-index/backfill`
+and `POST /search-index/run` take at most 20 records. They are not forwarded by
+the public gateway or published as MCP tools. Index population and
 real Cloudflare inference require the explicit `shareable-only-v1` setting,
 implementing the owner's approved scope of queries and current shareable search
 text only. Private bodies are never indexed or sent. The derived search index

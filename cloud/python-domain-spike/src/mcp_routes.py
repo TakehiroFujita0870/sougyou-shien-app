@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 import database
 from candidate_runtime import process_saved_brief
+from search_mcp_runtime import search_mcp
 from asset_routes import (
     InvalidRequest,
     RouteResponse,
@@ -26,11 +27,12 @@ from nebula.founder_graph_postgres_brief_read import PostgresGraphBriefReadServi
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
 from nebula.founder_graph_postgres_citation_write import PostgresCitationWriteService
 from nebula.founder_graph_postgres_mcp_read import PostgresGraphReadPort
+from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError, GraphReadTimeoutError, GraphReadUnavailableError
 
 
 _PREFIX = "/v1/founder-graph/mcp/"
 MAX_MCP_HTTP_BODY_BYTES = 1024 * 1024
-_READ_TOOLS = frozenset({"fetch", "fetch_idea_brief"})
+_READ_TOOLS = frozenset({"search", "fetch", "fetch_idea_brief"})
 _WRITE_TOOLS = frozenset({"capture_asset", "capture_idea", "capture_source", "append_claim", "capture_evidence"})
 _BRIEF_WRITE_TOOLS = frozenset({"save_idea_brief", "append_research_finding"})
 
@@ -203,6 +205,12 @@ def _validate_http_schema(value: Any, schema: Mapping[str, Any], *, depth: int =
 
 
 def _error(error: BaseException) -> RouteResponse:
+    if isinstance(error, GraphReadNotFoundError):
+        return RouteResponse({"code": "not_found"}, 404)
+    if isinstance(error, (GraphReadUnavailableError, GraphReadTimeoutError)):
+        return RouteResponse({"code": "unavailable"}, 503)
+    if isinstance(error, GraphReadError):
+        return RouteResponse({"code": "invalid_request"}, 400)
     if isinstance(error, McpReadError):
         if error.code == "not_found":
             return RouteResponse({"code": "not_found"}, 404)
@@ -243,6 +251,8 @@ async def _call_read(request: Any, env: Any, tool_name: str) -> RouteResponse:
     except Exception:
         return RouteResponse({"code": "unavailable"}, 503)
     try:
+        if tool_name == "search":
+            return RouteResponse(await search_mcp(env, payload, owner_id=database.OWNER_ID))
         async with database.cursor_transaction(env, write=False) as cursor:
             fetch_rows = _fetch_rows(cursor)
             owner_id = database.OWNER_ID

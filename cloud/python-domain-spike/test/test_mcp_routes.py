@@ -2,12 +2,12 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import replace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import database
 import mcp_routes
 from nebula.founder_graph import AssetKind, EgressPolicy, Idea
-from nebula.founder_graph_read import NodeView
+from nebula.founder_graph_read import GraphReadTimeoutError, NodeView
 from nebula.founder_graph_write import IdempotencyConflictError, RevisionConflictError, WriteReceipt
 from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
@@ -146,7 +146,7 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_catalog_uses_canonical_surface_definitions_and_only_supported_tools(self):
         result = await mcp_routes.route_mcp_request(self.request("GET", "/v1/founder-graph/mcp/tools"), object())
-        self.assertEqual([item["name"] for item in result.body["read"]], ["fetch", "fetch_idea_brief"])
+        self.assertEqual([item["name"] for item in result.body["read"]], ["search", "fetch", "fetch_idea_brief"])
         self.assertEqual([item["name"] for item in result.body["write"]], [
             "capture_idea", "capture_source", "capture_asset", "append_claim", "capture_evidence", "save_idea_brief", "append_research_finding",
         ])
@@ -325,6 +325,30 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((forbidden.status, forbidden.body), (403, {"code": "forbidden"}))
         self.assertEqual((method.status, method.body), (405, {"code": "method_not_allowed"}))
         self.assertEqual(self.transactions, [])
+
+    async def test_search_forwards_to_async_runtime_without_outer_database_transaction(self):
+        page = {"results": [], "next_cursor": None}
+        with patch.object(mcp_routes, "search_mcp", new_callable=AsyncMock, return_value=page) as search:
+            result = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/read/search", {"query": "創業に使える経験"},
+            ), object())
+            self.assertEqual((result.status, result.body), (200, page))
+            self.assertEqual(search.call_args.kwargs, {"owner_id": OWNER})
+            self.assertEqual(self.transactions, [])
+            search.reset_mock()
+            rejected = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/read/search", {"query": "創業"}, owner="foreign-owner",
+            ), object())
+            self.assertEqual(rejected.status, 403)
+            search.assert_not_awaited()
+
+    async def test_search_timeout_is_unavailable_without_provider_or_query_details(self):
+        with patch.object(mcp_routes, "search_mcp", new_callable=AsyncMock,
+            side_effect=GraphReadTimeoutError("private query and database details")):
+            result = await mcp_routes.route_mcp_request(self.request(
+                "POST", "/v1/founder-graph/mcp/read/search", {"query": "創業"},
+            ), object())
+        self.assertEqual((result.status, result.body), (503, {"code": "unavailable"}))
 
     async def test_capture_tools_use_existing_surface_and_one_shared_write_cursor(self):
         adapters = []

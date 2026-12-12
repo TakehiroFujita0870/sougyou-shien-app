@@ -17,6 +17,7 @@ from nebula.founder_graph_postgres_search import (
     _EMBEDDING_MODEL,
     _RERANK_LIMIT,
 )
+from nebula.founder_graph_mcp import McpReadError
 from nebula.founder_graph_read import (
     GraphReadError,
     GraphReadNotFoundError,
@@ -154,7 +155,8 @@ async def search_graph(
     query_tokenizer: Callable[[str], str] = japanese_lexical_query,
     input_converter: Callable[[Any], Any] = _pyodide_to_javascript,
     output_converter: Callable[[Any], Any] = _javascript_to_python,
-) -> SearchPage:
+    result_projector: Callable[[SearchPage, Callable[..., Any]], Any] | None = None,
+) -> Any:
     """Run owner-scoped hybrid retrieval with no DB connection held in inference.
 
     ``database`` and both conversion functions are injectable so CPython tests
@@ -172,7 +174,12 @@ async def search_graph(
         raise _unavailable()
     if normalized_owner != expected_owner:
         raise GraphReadNotFoundError("node was not found")
-    if not callable(query_tokenizer) or not callable(input_converter) or not callable(output_converter):
+    if (
+        not callable(query_tokenizer)
+        or not callable(input_converter)
+        or not callable(output_converter)
+        or result_projector is not None and not callable(result_projector)
+    ):
         raise _unavailable()
 
     try:
@@ -248,12 +255,16 @@ async def search_graph(
 
     try:
         async with cursor_transaction(env, write=False) as read_cursor:
-            return PostgresGraphSearchPort(
+            port = PostgresGraphSearchPort(
                 _fetch_rows(read_cursor),
                 owner_id=normalized_owner,
                 query_tokenizer=query_tokenizer,
-            ).finish_search(prepared, rerank_scores=rerank_scores, timeout_ms=timeout_ms)
-    except (GraphReadError, GraphReadNotFoundError):
+            )
+            page = port.finish_search(prepared, rerank_scores=rerank_scores, timeout_ms=timeout_ms)
+            if result_projector is None:
+                return page
+            return result_projector(page, _fetch_rows(read_cursor))
+    except (GraphReadError, GraphReadNotFoundError, McpReadError):
         raise
     except Exception:
         raise _unavailable() from None
