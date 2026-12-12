@@ -10,6 +10,7 @@ declare global {
       GITHUB_CLIENT_ID: string;
       GITHUB_CLIENT_SECRET: string;
       BROWSER_APP_ORIGIN: string;
+      NEBULA_MCP_MODE?: string;
       DOMAIN_API: Fetcher;
       ASSETS: Fetcher;
     }

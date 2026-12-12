@@ -1,8 +1,14 @@
 # Nebula MCP probe Worker
 
-This Worker exposes an OAuth-protected Streamable HTTP MCP endpoint at `/mcp`, plus a public `GET /health` response. The authenticated account must have GitHub numeric ID `193402234`. The only MCP tools are `save_probe_record` and `read_probe_record`; both accept only a 6–32 character ASCII nonce made of uppercase letters, digits, and hyphens.
+This Worker exposes an OAuth-protected Streamable HTTP MCP endpoint at `/mcp`, plus a public `GET /health` response. The authenticated account must have GitHub numeric ID `193402234`.
 
-The Worker sends only `{ action, nonce }` to the fixed Supabase Edge Function URL in `src/probe.ts`. The Edge Function chooses the stored Markdown itself. No arbitrary text, repository access, email access, or GitHub access token is returned to the MCP client. OAuth props holding the GitHub token are encrypted by `@cloudflare/workers-oauth-provider`; the MCP access token lasts one hour and refresh tokens are disabled, so the user may need to reconnect after expiry.
+With `NEBULA_MCP_MODE` unset, the Worker keeps the synthetic probe tools `save_probe_record` and `read_probe_record`. Both accept only a 6–32 character ASCII nonce made of uppercase letters, digits, and hyphens. The Worker sends only `{ action, nonce }` to the fixed Supabase Edge Function URL in `src/probe.mjs`; that function chooses the stored Markdown.
+
+Setting `NEBULA_MCP_MODE=founder-graph-v1` selects the owner-only Founder Graph catalog through the private `DOMAIN_API` service binding. It provides shareable-record search and the existing save, edit, and meaning-relation explanation tools. Search and relation explanations send the query and shareable search text to Cloudflare's free AI binding; private records are excluded. The hosted route does not require a PC tunnel. The committed Wrangler config deliberately leaves this flag unset, so this switch is not active by default.
+
+Both modes keep the fixed GitHub owner check and verify the grant's mode and audience version. Founder Graph grants do not reuse older synthetic grants, so enabling the mode requires a fresh OAuth authorization. GitHub access tokens are not stored in Founder Graph grants or returned to MCP clients. GitHub access is limited to public profile verification; no email or repository scope is requested.
+
+The provider keeps access tokens at one hour. Synthetic probe grants have no refresh token. Founder Graph grants receive a finite 30-day refresh token that the OAuth provider rotates automatically; the grant expires 30 days after authorization, so reconnecting is required after that period. No `offline_access` scope is needed.
 
 ## GitHub OAuth settings
 
@@ -46,4 +52,4 @@ npm test
 npm run type-check
 ```
 
-These checks cover owner rejection, strict nonce bounds (including a trailing newline), fixed backend forwarding, and output sanitization. They do not prove the deployed GitHub OAuth flow or a real ChatGPT connection; those require the authorized end-to-end probe after deployment.
+These checks cover the default synthetic mode, Founder Graph mode selection and grant version checks, owner rejection, safe tool errors, status reporting, strict nonce bounds, fixed backend forwarding, and output sanitization. They do not prove the deployed GitHub OAuth flow or a real ChatGPT connection; those require the authorized end-to-end check after deployment.

@@ -2,7 +2,9 @@ import type { z } from "zod";
 
 export type ProbeAuthProps = {
   githubUserId: number;
-  accessToken: string;
+  accessToken?: string;
+  mode?: "founder-graph-v1" | "synthetic-probe-v1";
+  audienceVersion?: number;
 };
 
 export type ProbeRecord = {
@@ -23,7 +25,7 @@ export function isAllowedGithubUserId(value: unknown): value is number;
 export function syntheticNote(nonce: string): string;
 export function callProbeBackend(
   action: "save" | "read",
-  props: ProbeAuthProps,
+  props: ProbeAuthProps & { accessToken: string },
   nonce: string,
   fetcher?: (input: string, init: RequestInit) => Promise<Response>,
 ): Promise<ProbeResult>;

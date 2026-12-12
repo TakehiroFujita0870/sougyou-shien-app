@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { createBrowserAuth, OWNER_GITHUB_ID } from "../../browser-auth.mjs";
 import { createBrowserRoutes, hasReservedBrowserRedirect } from "../src/browser-routes.mjs";
+import { FOUNDER_GRAPH_MCP_MODE } from "../src/mcp-mode.mjs";
 
 const ORIGIN = "https://nebula.example.test";
 const NOW = 1_800_000_000_000;
@@ -25,7 +26,7 @@ function request(path, { method = "GET", headers = {}, body } = {}) {
   return new Request(`${ORIGIN}${path}`, { method, headers: { host: "nebula.example.test", ...headers }, body });
 }
 
-function makeRoutes(writeResponse) {
+function makeRoutes(writeResponse, nebulaMcpMode) {
   const kv = fakeKv();
   const clients = new Map();
   const created = [];
@@ -51,6 +52,7 @@ function makeRoutes(writeResponse) {
     OAUTH_KV: kv,
     OAUTH_PROVIDER: oauth,
     BROWSER_APP_ORIGIN: ORIGIN,
+    ...(nebulaMcpMode === undefined ? {} : { NEBULA_MCP_MODE: nebulaMcpMode }),
     DOMAIN_API: { async fetch(req) {
       calls.push({ url: new URL(req.url), headers: [...req.headers] });
       if (req.method !== "GET" && writeResponse) return writeResponse(req);
@@ -101,6 +103,7 @@ test("Worker config runs the auth gateway first and binds only the private domai
   assert.deepEqual(workerConfig.assets, { directory: "../../dist", binding: "ASSETS", run_worker_first: true });
   assert.deepEqual(workerConfig.services, [{ binding: "DOMAIN_API", service: "nebula-domain-spike" }]);
   assert.equal(workerConfig.vars.BROWSER_APP_ORIGIN, ORIGIN.replace("nebula.example.test", "nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev"));
+  assert.equal("NEBULA_MCP_MODE" in workerConfig.vars, false);
 });
 
 test("browser consent copy names GitHub profile verification and omits private client metadata", async () => {
@@ -178,6 +181,19 @@ test("status, home and graph read only their fixed private service routes", asyn
     assert.equal((await routes.fetch(request(`/api${path}`, { method: "POST", headers }))).status, 405);
   }
   assert.ok(calls.every((item) => item.url.search === "" && !item.headers.some(([name]) => name === "cookie" || name === "authorization")));
+});
+
+test("founder Graph status reports cloud ChatGPT availability without requiring a PC tunnel", async () => {
+  const { routes, kv } = makeRoutes(undefined, FOUNDER_GRAPH_MCP_MODE);
+  const cookie = await addSession(kv);
+  const response = await routes.fetch(request("/api/status", { headers: { cookie } }));
+  assert.equal(response.status, 200);
+  const status = await response.json();
+  assert.equal(status.capability, "cloud");
+  assert.equal(status.services.chatgpt, "running");
+  assert.equal(status.services.tunnel, "running");
+  assert.equal(status.capabilities.service_control, false);
+  assert.equal(status.capabilities.pc_tunnel_required, false);
 });
 
 test("read-only cloud API returns safe 501 for unsupported operations", async () => {

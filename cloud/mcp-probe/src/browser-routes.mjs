@@ -1,4 +1,5 @@
 import { BrowserAuthError, createBrowserAuth, OWNER_GITHUB_ID } from "../../browser-auth.mjs";
+import { FOUNDER_GRAPH_MCP_MODE } from "./mcp-mode.mjs";
 
 const CLIENT_KEY = "nebula:browser-oauth-client:v1";
 const CLIENT_NAME = "Nebula browser";
@@ -190,12 +191,16 @@ export function createBrowserRoutes(env, { now = Date.now, cryptoImpl = globalTh
       if (health?.status !== "ok" || health.database !== "running" || health.api !== "running") {
         throw new BrowserAuthError("domain_api_unavailable", 503);
       }
+      const founderGraphEnabled = env.NEBULA_MCP_MODE === FOUNDER_GRAPH_MCP_MODE;
+      const chatgpt = founderGraphEnabled ? "running" : "unavailable";
       return json({
         controller: "running",
         csrf_token: session.csrfToken,
-        services: { database: health.database, api: health.api, tunnel: "unavailable", chatgpt: "unavailable", intent: "unavailable" },
-        capability: "cloud_readonly",
-        capabilities: { service_control: false },
+        // The existing dashboard displays its `tunnel` slot as ChatGPT connection status.
+        // In cloud mode that hosted route is running without a PC tunnel.
+        services: { database: health.database, api: health.api, tunnel: chatgpt, chatgpt, intent: "unavailable" },
+        capability: founderGraphEnabled ? "cloud" : "cloud_readonly",
+        capabilities: { service_control: false, pc_tunnel_required: false },
       });
     }
     if (["/api/home", "/api/graph", "/api/overview", "/api/graph-processing", "/api/deleted-records"].includes(path)) {
