@@ -31,6 +31,13 @@ General MCP input is bounded to
 The gateway must authenticate the owner and apply its browser CSRF check before
 forwarding writes.
 
+The cloud schedule indexes one queued record every 15 minutes. Once daily at
+01:00 UTC it also checks at most 20 due, pending graph jobs with already-stored
+candidates. Missing candidates, terminal failures and expired leases are not
+automatically resumed. Processing rechecks the job under the owner lock, and
+does not infer new facts or report an empty queue as full graph coverage.
+These tasks run in Cloudflare and do not start a process on the owner's PC.
+
 The private `POST /backup/export` route is available only over a service binding
 with the fixed owner header. It exports the owner's original records, runtime
 changes, receipts, aggregate snapshots and import/schema metadata from a single

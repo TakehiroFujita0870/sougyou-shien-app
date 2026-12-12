@@ -60,6 +60,19 @@ ORDER BY CASE WHEN p->>'state'='pending' THEN 0 ELSE 1 END,
          (p->>'updated_at')::timestamptz ASC,
          p->>'id' ASC
 LIMIT %s"""
+_READY_CANDIDATE_ROWS = """SELECT n.element_id,n.record::text AS record
+FROM nebula_graph.read_nodes n
+CROSS JOIN LATERAL (SELECT n.record->'properties' AS p) x
+WHERE p->>'owner_id'=%s
+  AND (n.record->'labels') ? 'FounderGraphJob'
+  AND p->>'state'='pending'
+  AND (p->>'available_at')::timestamptz <= %s::timestamptz
+  AND p->>'candidate_payloads_json' IS NOT NULL
+  AND p->>'candidate_manifest_json' IS NOT NULL
+ORDER BY (p->>'available_at')::timestamptz ASC,
+         (p->>'updated_at')::timestamptz ASC,
+         p->>'id' ASC
+LIMIT %s"""
 _NEXT_SNAPSHOT = """SELECT COALESCE(MAX(snapshot_sequence),0)+1
 FROM nebula_graph.aggregate_snapshots WHERE element_id=%s"""
 _INSERT_SNAPSHOT = """INSERT INTO nebula_graph.aggregate_snapshots
@@ -624,6 +637,49 @@ class PostgresFounderGraphJobStore:
         ]
         if sort_keys != sorted(sort_keys):
             raise JobStoreError("inspection query returned jobs in the wrong order")
+        return tuple(jobs)
+
+    def list_ready_candidate_jobs(
+        self,
+        *,
+        limit: int = 20,
+        now: datetime | None = None,
+    ) -> tuple[GraphJob, ...]:
+        """Read only due pending jobs with a canonical persisted candidate payload."""
+        if type(limit) is not int or not 1 <= limit <= 20:
+            raise JobStoreError("ready candidate limit must be between 1 and 20")
+        instant = _time(now)
+        self._cursor.execute(
+            _READY_CANDIDATE_ROWS,
+            (self.owner_id, _stored_time(instant), limit),
+        )
+        rows = self._cursor.fetchall()
+        if len(rows) > limit:
+            raise JobStoreError("ready candidate query exceeded its row limit")
+        jobs: list[GraphJob] = []
+        seen_ids: set[str] = set()
+        for row in rows:
+            element_id = _column(row, 0, "element_id")
+            if not isinstance(element_id, str) or not element_id:
+                raise JobStoreError("ready candidate element identity is invalid")
+            record, job = _decode_record(_column(row, 1, "record"), owner_id=self.owner_id)
+            properties = record["properties"]
+            if (
+                record.get("element_id") != element_id
+                or job.id in seen_ids
+                or properties.get("candidate_manifest_json") is None
+                or properties.get("candidate_payloads_json") is None
+                or job.state is not JobState.PENDING
+                or job.available_at > instant
+                or not job.candidate_payload_persisted
+                or job.candidate_ids is None
+            ):
+                raise JobStoreError("ready candidate query returned an ineligible job")
+            seen_ids.add(job.id)
+            jobs.append(job)
+        sort_keys = [(job.available_at, job.updated_at, job.id) for job in jobs]
+        if sort_keys != sorted(sort_keys):
+            raise JobStoreError("ready candidate query returned jobs in the wrong order")
         return tuple(jobs)
 
 

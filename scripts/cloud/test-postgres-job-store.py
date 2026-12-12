@@ -280,6 +280,34 @@ def main():
             raise AssertionError("inspection query did not cap rows in PostgreSQL")
         connection.commit()
 
+        stage = "ready candidate prioritizes prepared work"
+        ready_brief_id = "prepared-after-unsubmitted"
+        seed_jobs(
+            cursor,
+            *(job_record(f"unsubmitted-{index:02d}") for index in range(25)),
+            job_record(ready_brief_id),
+        )
+        ready_job_id = FounderGraphJobStore.job_id_for(OWNER, ready_brief_id)
+        store.stage_candidate_manifest(
+            ready_job_id,
+            candidate_manifest(ready_brief_id, f"idea-{ready_brief_id}"),
+            now=NOW,
+        )
+        connection.commit()
+        ready_cursor = TrackingCursor(cursor)
+        ready_store = PostgresFounderGraphJobStore(ready_cursor, owner_id=OWNER)
+        ready_jobs = ready_store.list_ready_candidate_jobs(limit=20, now=NOW)
+        if (
+            [job.brief_id for job in ready_jobs] != [ready_brief_id]
+            or ready_cursor.last_fetch_count != 1
+            or "p->>'state'='pending'" not in ready_cursor.last_sql
+            or "p->>'candidate_payloads_json' is not null" not in ready_cursor.last_sql
+            or "p->>'candidate_manifest_json' is not null" not in ready_cursor.last_sql
+            or "limit %s" not in ready_cursor.last_sql
+        ):
+            raise AssertionError("ready candidate query was filled by unsubmitted jobs")
+        connection.commit()
+
         stage = "competing claims"
         job_id = FounderGraphJobStore.job_id_for(OWNER, "job-competing")
         barrier = Barrier(3)
@@ -545,7 +573,7 @@ def main():
         connection.commit()
         print(
             "isolated PostgreSQL 17 GraphJob store: PASS "
-            f"(aggregate snapshots={total_snapshots}, synthetic jobs=33, inspection batches=6/20)"
+            f"(aggregate snapshots={total_snapshots}, inspection and ready-candidate limits checked)"
         )
     except Exception as exc:
         print(

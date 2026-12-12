@@ -314,20 +314,27 @@ class PostgresGraphIndexPort:
                 or record.node_type != view.node_type
             ):
                 return IndexPreparation(None, False)
-            snapshot, node_views, result_ids = self._search._hydrate_snapshot(((
-                {"node_id": identifier}, view,
-            ),), self.owner_id)
-            current = GraphReadService.expand_ranked_candidates(
-                snapshot,
-                candidate_scores={identifier: 1.0},
-                owner_id=self.owner_id,
-                limit=1,
-                node_views=node_views,
-                result_node_ids=result_ids,
-            )
-            if not current.hits or current.hits[0].node.id != identifier:
-                return IndexPreparation(None, False)
-            projected_view = node_views.get(identifier)
+            if record.node_type in {NodeType.IDEA.value, NodeType.ASSET.value}:
+                # The strict MCP fetch above has already validated owner scope,
+                # immutable revision lineage, currentness, and status. These
+                # node types can be indexed from that canonical one-node view;
+                # loading their graph neighborhood adds no indexing evidence.
+                projected_view = view
+            else:
+                snapshot, node_views, result_ids = self._search._hydrate_snapshot(((
+                    {"node_id": identifier}, view,
+                ),), self.owner_id)
+                current = GraphReadService.expand_ranked_candidates(
+                    snapshot,
+                    candidate_scores={identifier: 1.0},
+                    owner_id=self.owner_id,
+                    limit=1,
+                    node_views=node_views,
+                    result_node_ids=result_ids,
+                )
+                if not current.hits or current.hits[0].node.id != identifier:
+                    return IndexPreparation(None, False)
+                projected_view = node_views.get(identifier)
             projection = McpReadSurface._project_view(projected_view) if projected_view is not None else None
             if projection is None or projected_view.node_type == NodeType.RELATION_ASSERTION.value:
                 return IndexPreparation(None, False)

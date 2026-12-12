@@ -13,6 +13,7 @@ from nebula.founder_graph_job_store import (
     JobLeaseError,
     JobState,
     JobStoreError,
+    _encode_candidate_payload,
 )
 from nebula.founder_graph_postgres_job_store import PostgresFounderGraphJobStore
 from nebula.founder_graph_postgres_write_common import runtime_node_record
@@ -44,6 +45,33 @@ class MemoryCursor:
             self.rows = [(None,)]
         elif normalized == "select current_setting('transaction_isolation')":
             self.rows = [(self.isolation,)]
+        elif normalized.startswith("select n.element_id,n.record::text as record") and "candidate_payloads_json" in normalized:
+            owner, ready_now, limit = params
+            ready_instant = datetime.fromisoformat(ready_now.replace("Z", "+00:00"))
+            eligible = []
+            for element_id in sorted(self.records):
+                base = self.records[element_id]
+                if base["properties"].get("owner_id") != owner or "FounderGraphJob" not in base["labels"]:
+                    continue
+                current = self._latest_record(element_id)
+                props = current["properties"]
+                if (
+                    props.get("state") != "pending"
+                    or props.get("candidate_payloads_json") is None
+                    or props.get("candidate_manifest_json") is None
+                ):
+                    continue
+                available = datetime.fromisoformat(props["available_at"].replace("Z", "+00:00"))
+                if available > ready_instant:
+                    continue
+                updated = datetime.fromisoformat(props["updated_at"].replace("Z", "+00:00"))
+                eligible.append((
+                    (available, updated, props["id"]),
+                    {"element_id": element_id, "record": json.dumps(current)},
+                ))
+            eligible.sort(key=lambda item: item[0])
+            self.rows = [row for _key, row in eligible[:limit]]
+            self.ready_query = normalized
         elif normalized.startswith("select n.element_id,n.record::text as record"):
             owner, pending_now, lease_now, limit = params
             pending_instant = datetime.fromisoformat(pending_now.replace("Z", "+00:00"))
@@ -350,3 +378,38 @@ def test_inspection_excludes_future_pending_and_live_leases():
 
     assert [job.brief_id for job in jobs] == ["due"]
     assert cursor.last_fetch_count == 1
+
+
+def test_ready_candidate_query_skips_older_unsubmitted_jobs_and_reads_at_most_twenty():
+    unsubmitted = [_job_record(brief_id=f"unsubmitted-{index:02d}") for index in range(25)]
+    prepared = []
+    for index in range(21):
+        brief_id = f"prepared-{index:02d}"
+        record = _job_record(brief_id=brief_id)
+        record["properties"]["candidate_manifest_json"] = '["candidate-a"]'
+        record["properties"]["candidate_payloads_json"] = _encode_candidate_payload(
+            _manifest(brief_id=brief_id, idea_id="idea-1"),
+        )[1]
+        prepared.append(record)
+    cursor = MemoryCursor([*unsubmitted, *prepared])
+    store = PostgresFounderGraphJobStore(cursor, owner_id=OWNER)
+
+    jobs = store.list_ready_candidate_jobs(limit=20, now=NOW)
+
+    assert len(jobs) == 20
+    assert all(job.brief_id.startswith("prepared-") for job in jobs)
+    assert all(job.candidate_payload_persisted and job.candidate_ids == ("candidate-a",) for job in jobs)
+    assert cursor.snapshots == []
+    assert cursor.last_fetch_count == 20
+    assert "p->>'candidate_payloads_json' is not null" in cursor.ready_query
+    assert "p->>'candidate_manifest_json' is not null" in cursor.ready_query
+    assert "limit %s" in cursor.ready_query
+    sql, params = next(
+        (sql, params)
+        for sql, params in reversed(cursor.calls)
+        if sql.startswith("select n.element_id,n.record::text as record")
+        and "candidate_payloads_json" in sql
+    )
+    assert "p->>'state'='pending'" in sql and params[0] == OWNER and params[-1] == 20
+    with pytest.raises(JobStoreError):
+        store.list_ready_candidate_jobs(limit=21, now=NOW)
