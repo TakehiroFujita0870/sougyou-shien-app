@@ -6,6 +6,7 @@ from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 import json
+import math
 from time import monotonic
 from types import MappingProxyType
 from typing import Any, Mapping, Protocol
@@ -267,7 +268,6 @@ class GraphReadService:
             raise GraphReadError("limit must be between 1 and 50")
         if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or not 1 <= timeout_ms <= 30_000:
             raise GraphReadError("timeout_ms must be between 1 and 30000")
-        offset = self._cursor(cursor)
         started = monotonic()
         owner = owner_id.strip() if isinstance(owner_id, str) else ""
         if not owner:
@@ -275,14 +275,7 @@ class GraphReadService:
         tokens = _tokens(query)
         snapshot = self._writes.read_snapshot()
         node_by_id = {node.id: node for node in snapshot.nodes}
-        superseded_assets = {
-            node.supersedes_id for node in node_by_id.values()
-            if isinstance(node, Asset) and node.owner_id == owner and node.supersedes_id
-        }
         scores: dict[str, float] = {}
-        paths: dict[str, tuple[str, ...]] = {}
-        evidence_by_node: dict[str, tuple[str, ...]] = {}
-        relation_paths: dict[str, tuple[RelationPathStep, ...]] = {}
         for node in node_by_id.values():
             self._check_timeout(started, timeout_ms)
             if isinstance(node, RelationAssertion):
@@ -297,9 +290,77 @@ class GraphReadService:
             if matched:
                 scores[node.id] = matched / len(tokens) + (0.25 if query.casefold() in haystack.casefold() else 0.0)
 
+        return self.expand_ranked_candidates(
+            snapshot,
+            candidate_scores=scores,
+            owner_id=owner,
+            limit=limit,
+            cursor=cursor,
+            timeout_ms=timeout_ms,
+            _started_at=started,
+        )
+
+    @classmethod
+    def expand_ranked_candidates(
+        cls,
+        snapshot: GraphReadSnapshot,
+        *,
+        candidate_scores: Mapping[str, float],
+        owner_id: str,
+        limit: int = 20,
+        cursor: str | None = None,
+        timeout_ms: int = 1_000,
+        node_views: Mapping[str, NodeView] | None = None,
+        result_node_ids: set[str] | frozenset[str] | None = None,
+        _started_at: float | None = None,
+    ) -> SearchPage:
+        """Expand caller-ranked current seeds using the shared graph semantics.
+
+        Persistent readers can supply a bounded, already validated snapshot and
+        hybrid candidate scores while keeping the same relationship,
+        RelationAssertion, evidence-path, ranking, and pagination behavior as
+        the in-memory reader.
+        """
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 500:
+            raise GraphReadError("limit must be between 1 and 500")
+        if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or not 1 <= timeout_ms <= 30_000:
+            raise GraphReadError("timeout_ms must be between 1 and 30000")
+        offset = cls._cursor(cursor)
+        owner = owner_id.strip() if isinstance(owner_id, str) else ""
+        if not owner:
+            raise GraphReadError("owner_id is required")
+        if not isinstance(snapshot, GraphReadSnapshot) or not isinstance(candidate_scores, Mapping):
+            raise GraphReadError("a graph snapshot and candidate score mapping are required")
+        started = _started_at if _started_at is not None else monotonic()
+        node_by_id = {node.id: node for node in snapshot.nodes if isinstance(getattr(node, "id", None), str)}
+        if len(node_by_id) != len(snapshot.nodes):
+            raise GraphReadError("graph snapshot contains duplicate or invalid node IDs")
+        superseded_assets = {
+            node.supersedes_id for node in node_by_id.values()
+            if isinstance(node, Asset) and node.owner_id == owner and node.supersedes_id
+        }
+        scores: dict[str, float] = {}
+        for node_id, score in candidate_scores.items():
+            if (
+                not isinstance(node_id, str) or not node_id
+                or isinstance(score, bool) or not isinstance(score, (int, float))
+                or not math.isfinite(float(score)) or score <= 0
+            ):
+                raise GraphReadError("candidate scores are invalid")
+            node = node_by_id.get(node_id)
+            if node is None or not cls._visible(node, owner) or (
+                isinstance(node, (Idea, Asset)) and not cls._current_endpoint(node, owner, node_by_id)
+            ):
+                continue
+            scores[node_id] = float(score)
+
+        paths: dict[str, tuple[str, ...]] = {}
+        evidence_by_node: dict[str, tuple[str, ...]] = {}
+        relation_paths: dict[str, tuple[RelationPathStep, ...]] = {}
+
         adjacency: dict[str, list[tuple[str, RelationPathStep]]] = {}
         for relation in snapshot.relations:
-            self._check_timeout(started, timeout_ms)
+            cls._check_timeout(started, timeout_ms)
             if relation.owner_id != owner or not relation.is_active():
                 continue
             source = node_by_id.get(relation.source_id)
@@ -307,7 +368,7 @@ class GraphReadService:
             if (
                 source is None or target is None
                 or isinstance(source, RelationAssertion) or isinstance(target, RelationAssertion)
-                or not self._visible(source, owner) or not self._visible(target, owner)
+                or not cls._visible(source, owner) or not cls._visible(target, owner)
                 or (isinstance(source, Asset) and source.id in superseded_assets)
                 or (isinstance(target, Asset) and target.id in superseded_assets)
             ):
@@ -321,7 +382,7 @@ class GraphReadService:
                 RelationPathStep.from_relationship(relation, from_id=target.id, to_id=source.id),
             ))
 
-        self._add_formal_assertion_edges(
+        cls._add_formal_assertion_edges(
             adjacency, snapshot, node_by_id, owner, datetime.now(timezone.utc), started, timeout_ms,
         )
 
@@ -329,7 +390,7 @@ class GraphReadService:
         for _depth in range(1, 3):
             next_frontier: set[str] = set()
             for current_id in sorted(frontier):
-                self._check_timeout(started, timeout_ms)
+                cls._check_timeout(started, timeout_ms)
                 current_score = scores[current_id]
                 current_path = paths.get(current_id, ())
                 current_evidence = evidence_by_node.get(current_id, ())
@@ -343,7 +404,7 @@ class GraphReadService:
                     if neighbor_id in current_path[0::2]:
                         continue
                     neighbor = node_by_id.get(neighbor_id)
-                    if neighbor is None or not self._visible(neighbor, owner):
+                    if neighbor is None or not cls._visible(neighbor, owner):
                         continue
                     candidate_score = current_score * 0.5
                     candidate_path = current_path + (step.predicate, neighbor_id) if current_path else (current_id, step.predicate, neighbor_id)
@@ -359,13 +420,17 @@ class GraphReadService:
             if not frontier:
                 break
 
-        ordered_ids = sorted(scores, key=lambda node_id: (-scores[node_id], node_id))
+        allowed_results = set(result_node_ids) if result_node_ids is not None else None
+        ordered_ids = sorted(
+            (node_id for node_id in scores if allowed_results is None or node_id in allowed_results),
+            key=lambda node_id: (-scores[node_id], node_id),
+        )
         page_ids = ordered_ids[offset : offset + limit]
         next_cursor = str(offset + limit) if offset + limit < len(ordered_ids) else None
         return SearchPage(
             tuple(
                 SearchHit(
-                    _node_view(node_by_id[node_id]),
+                    (node_views or {}).get(node_id) or _node_view(node_by_id[node_id]),
                     scores[node_id],
                     paths.get(node_id, ()),
                     evidence_by_node.get(node_id, ()),
@@ -582,8 +647,9 @@ class GraphReadService:
         value = status.value if isinstance(status, Enum) else status
         return value not in _NON_CURRENT
 
+    @classmethod
     def _add_formal_assertion_edges(
-        self,
+        cls,
         adjacency: dict[str, list[tuple[str, RelationPathStep]]],
         snapshot: GraphReadSnapshot,
         node_by_id: Mapping[str, Any],
@@ -616,12 +682,12 @@ class GraphReadService:
 
         latest_briefs = dict(snapshot.latest_idea_briefs)
         for assertion in assertions.values():
-            self._check_timeout(started, timeout_ms)
+            cls._check_timeout(started, timeout_ms)
             # Any same-owner successor suppresses the predecessor, even when
             # the successor is rejected/expired or its two references disagree.
             if successor_ids.get(assertion.id):
                 continue
-            if not self._assertion_current(assertion, node_by_id, owner_id, at):
+            if not cls._assertion_current(assertion, node_by_id, owner_id, at):
                 continue
             if assertion.egress_policy is not EgressPolicy.SHAREABLE:
                 continue
@@ -634,11 +700,11 @@ class GraphReadService:
             actual_edges = outgoing.get(assertion.id, ())
             if len(actual_edges) != len(set(actual_edges)) or set(actual_edges) != set(expected_edges):
                 continue
-            source = self._restored_current_idea_endpoint(node_by_id.get(assertion.source_id), owner_id, node_by_id)
-            target = self._restored_current_idea_endpoint(node_by_id.get(assertion.target_id), owner_id, node_by_id)
+            source = cls._restored_current_idea_endpoint(node_by_id.get(assertion.source_id), owner_id, node_by_id)
+            target = cls._restored_current_idea_endpoint(node_by_id.get(assertion.target_id), owner_id, node_by_id)
             if (
-                not self._current_endpoint(source, owner_id, node_by_id)
-                or not self._current_endpoint(target, owner_id, node_by_id)
+                not cls._current_endpoint(source, owner_id, node_by_id)
+                or not cls._current_endpoint(target, owner_id, node_by_id)
                 or getattr(source, "egress_policy", None) is not EgressPolicy.SHAREABLE
                 or getattr(target, "egress_policy", None) is not EgressPolicy.SHAREABLE
             ):
@@ -647,7 +713,7 @@ class GraphReadService:
                 continue
             if getattr(target, "node_type", None) is not assertion.target_kind:
                 continue
-            valid_brief_id, valid_section, support_brief = self._assertion_brief_reference(
+            valid_brief_id, valid_section, support_brief = cls._assertion_brief_reference(
                 assertion, source, target, latest_briefs, node_by_id, owner_id,
             )
             if valid_brief_id is False:

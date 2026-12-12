@@ -48,3 +48,12 @@ sha256sum ../../backend/nebula/founder_graph_postgres_read.py python_modules/neb
 
 The Wrangler config disables `workers.dev` and preview URLs and declares no
 public route. The internal caller uses a service binding.
+
+The Postgres search adapter is not advertised yet. Its async caller must inject
+`lexical.japanese_lexical_query` to preserve the accepted Japanese word-union
+query, rather than treating a Japanese sentence as one quoted phrase. `/spike`
+reports `lexical_api_smoke` for a fixed synthetic query, without AI or DB access;
+verify it in the actual Python Worker before activation. Index population and
+real Cloudflare inference remain gated by the owner's external-inference scope
+decision. The isolated SQL harness uses synthetic data only:
+`node scripts/cloud/test-postgres-search.mjs` from the repository root.
