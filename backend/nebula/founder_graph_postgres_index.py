@@ -112,10 +112,10 @@ WHERE q.owner_id=c.owner_id AND q.node_id=c.node_id
 RETURNING q.owner_id, q.node_id, q.lease_token, q.attempts
 """
 _BACKFILL_PAGE = """
-SELECT DISTINCT n.record->'properties'->>'id' AS node_id
+SELECT DISTINCT (n.record->'properties'->>'id') COLLATE "C" AS node_id
 FROM nebula_graph.read_nodes n
 WHERE n.record->'properties'->>'owner_id'=%(owner_id)s
-  AND n.record->'properties'->>'id' > COALESCE(%(after_node_id)s, '')
+  AND (n.record->'properties'->>'id') COLLATE "C" > COALESCE(%(after_node_id)s, '') COLLATE "C"
   AND n.record->'properties'->>'node_type'=ANY(%(node_types)s::text[])
   AND n.record->'properties'->>'egress_policy'='shareable'
   AND NOT (n.record->'labels' ?| ARRAY['FounderGraphJob','InternalAudit'])
