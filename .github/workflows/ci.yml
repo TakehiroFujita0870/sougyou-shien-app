@@ -50,6 +50,8 @@ jobs:
         run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-idea-write.py
       - name: PostgreSQL durable graph job leases
         run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-job-store.py
+      - name: PostgreSQL citation transactions
+        run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-citation-write.py
       - name: Private Python Worker lock
         run: uv lock --check --project cloud/python-domain-spike
       - name: Private Python Worker routes
