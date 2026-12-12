@@ -5,7 +5,7 @@ from hashlib import sha256
 
 import pytest
 
-from nebula.founder_graph import EgressPolicy, Idea
+from nebula.founder_graph import Asset, EgressPolicy, Idea, NodeType
 from nebula.founder_graph_neo4j_codec import node_properties
 from nebula.founder_graph_postgres_index import (
     GraphIndexInvalidRequest,
@@ -33,23 +33,31 @@ from nebula.founder_graph_postgres_search import (
 OWNER = "owner-index-fixture"
 
 
-def _node_row(node: Idea, element_id: str | None = None) -> dict:
+def _node_row(node: Idea | Asset, element_id: str | None = None) -> dict:
     identity = element_id or f"runtime:{node.id}"
     properties = node_properties(node)
     record = {
         "element_id": identity,
         "record_type": "node",
-        "labels": ["Idea"],
+        "labels": [{
+            NodeType.IDEA.value: "Idea",
+            NodeType.ASSET.value: "Asset",
+            NodeType.PERSON.value: "Person",
+        }.get(properties["node_type"], "Synthetic")],
         "properties": properties,
     }
     return {"element_id": identity, "record": record}
 
 
-def _family_row(node: Idea, element_id: str, *, depth: int = 0) -> dict:
+def _family_row(node: Idea | Asset, element_id: str, *, depth: int = 0) -> dict:
     properties = node_properties(node)
     return {
         "element_id": element_id,
-        "labels": ["Idea"],
+        "labels": [{
+            NodeType.IDEA.value: "Idea",
+            NodeType.ASSET.value: "Asset",
+            NodeType.PERSON.value: "Person",
+        }.get(properties["node_type"], "Synthetic")],
         "id": properties["id"],
         "owner_id": properties["owner_id"],
         "node_type": properties["node_type"],
@@ -63,7 +71,7 @@ def _family_row(node: Idea, element_id: str, *, depth: int = 0) -> dict:
 
 
 class GraphFixture:
-    def __init__(self, nodes: tuple[Idea, ...]):
+    def __init__(self, nodes: tuple[Idea | Asset, ...]):
         self.nodes = {node.id: node for node in nodes}
         self.rows = {node.id: _node_row(node) for node in nodes}
         self.indexed: dict[str, dict] = {}
@@ -73,13 +81,26 @@ class GraphFixture:
         values = dict(params)
         self.calls.append((sql, values))
         if sql == _FETCH_FAMILY:
-            node = self.nodes.get(values["node_id"])
-            if node is None:
+            target = self.nodes.get(values["node_id"])
+            if target is None or target.owner_id != values["owner_id"]:
                 return []
-            identity = self.rows[node.id]["element_id"]
-            # The reader uses the revision-family rows to reject duplicate or stale IDs.
+            family = {target.id: target}
+            changed = True
+            while changed:
+                changed = False
+                for candidate in self.nodes.values():
+                    if candidate.owner_id != target.owner_id or candidate.node_type != target.node_type:
+                        continue
+                    if candidate.id in family:
+                        continue
+                    if any(
+                        candidate.supersedes_id == member.id or member.supersedes_id == candidate.id
+                        for member in family.values()
+                    ):
+                        family[candidate.id] = candidate
+                        changed = True
             return [_family_row(item, self.rows[item.id]["element_id"])
-                    for item in self.nodes.values()]
+                    for item in family.values()]
         if sql == _READ_NODE_ROWS:
             return [self.rows[node_id] for node_id in values["node_ids"] if node_id in self.rows]
         if sql == _READ_NODE_FAMILIES:
@@ -112,6 +133,46 @@ def _port(nodes=(), cursor=None):
     return graph, db_cursor, PostgresGraphIndexPort(db_cursor, graph.fetch, owner_id=OWNER)
 
 
+def _revision_node(
+    node_type: str,
+    node_id: str,
+    *,
+    revision: int | None = None,
+    supersedes_id: str | None = None,
+    egress_policy: EgressPolicy = EgressPolicy.SHAREABLE,
+) -> Idea | Asset:
+    if node_type == NodeType.IDEA.value:
+        return Idea(
+            owner_id=OWNER,
+            id=node_id,
+            title=f"Title {node_id}",
+            summary=f"Summary {node_id}",
+            description=f"Description {node_id}",
+            source_text=f"Private source {node_id}",
+            revision=0 if revision is None else revision,
+            supersedes_id=supersedes_id,
+            egress_policy=egress_policy,
+        )
+    if node_type == NodeType.ASSET.value:
+        return Asset(
+            owner_id=OWNER,
+            id=node_id,
+            name=f"Name {node_id}",
+            description=f"Description {node_id}",
+            revision=1 if revision is None else revision,
+            supersedes_id=supersedes_id,
+            egress_policy=egress_policy,
+        )
+    raise AssertionError(f"unexpected node type: {node_type}")
+
+
+def _assert_no_neighborhood_reads(graph: GraphFixture) -> None:
+    assert not any(
+        sql in {_READ_NODE_FAMILIES, _READ_NEIGHBORHOOD_EDGES, _READ_ASSERTION_FAMILIES}
+        for sql, _params in graph.calls
+    )
+
+
 def test_preparation_reuses_current_shareable_mcp_projection_and_hash():
     idea = Idea(
         owner_id=OWNER,
@@ -132,6 +193,68 @@ def test_preparation_reuses_current_shareable_mcp_projection_and_hash():
     assert prepared.document.document_hash == public_search_hash(port._search._fetcher.fetch(idea.id, owner_id=OWNER))
     assert "private source" not in prepared.document.search_text
     assert all(params.get("owner_id") == OWNER for _sql, params in graph.calls if "owner_id" in params)
+
+
+@pytest.mark.parametrize("node_type", [NodeType.IDEA.value, NodeType.ASSET.value])
+def test_idea_and_asset_preparation_uses_current_mcp_fetch_without_graph_walk(node_type):
+    current = _revision_node(node_type, f"{node_type}-current")
+    unrelated = _revision_node(node_type, f"{node_type}-unrelated", egress_policy=EgressPolicy.LOCAL_ONLY)
+    graph, _cursor, port = _port((current, unrelated))
+
+    def unexpected_hydration(*_args, **_kwargs):
+        raise AssertionError("single-record index preparation hydrated graph context")
+
+    port._search._hydrate_snapshot = unexpected_hydration
+
+    prepared = port.prepare_index_document(current.id)
+    fetched = port._search._fetcher.fetch(current.id, owner_id=OWNER)
+
+    assert prepared.document is not None
+    assert prepared.document.node_type == node_type
+    assert prepared.document.search_text == public_search_text(fetched)
+    assert prepared.document.document_hash == public_search_hash(fetched)
+    assert all(params.get("owner_id") == OWNER for _sql, params in graph.calls if "owner_id" in params)
+    _assert_no_neighborhood_reads(graph)
+
+
+@pytest.mark.parametrize("node_type", [NodeType.IDEA.value, NodeType.ASSET.value])
+def test_private_and_superseded_idea_or_asset_never_produce_index_documents(node_type):
+    private = _revision_node(
+        node_type, f"{node_type}-private", egress_policy=EgressPolicy.LOCAL_ONLY,
+    )
+    old_revision = 0 if node_type == NodeType.IDEA.value else 1
+    old = _revision_node(node_type, f"{node_type}-old", revision=old_revision)
+    current = _revision_node(
+        node_type,
+        f"{node_type}-new",
+        revision=old_revision + 1,
+        supersedes_id=old.id,
+    )
+    graph, _cursor, port = _port((private, old, current))
+
+    assert port.prepare_index_document(private.id).document is None
+    assert port.prepare_index_document(old.id).document is None
+    assert port.prepare_index_document(current.id).document is not None
+    _assert_no_neighborhood_reads(graph)
+
+
+@pytest.mark.parametrize("node_type", [NodeType.IDEA.value, NodeType.ASSET.value])
+def test_branched_idea_or_asset_revision_family_never_produces_documents(node_type):
+    root_revision = 0 if node_type == NodeType.IDEA.value else 1
+    root = _revision_node(node_type, f"{node_type}-root", revision=root_revision)
+    branch_revision = root_revision + 1
+    first_branch = _revision_node(
+        node_type, f"{node_type}-branch-a", revision=branch_revision, supersedes_id=root.id,
+    )
+    second_branch = _revision_node(
+        node_type, f"{node_type}-branch-b", revision=branch_revision, supersedes_id=root.id,
+    )
+    graph, _cursor, port = _port((root, first_branch, second_branch))
+
+    assert port.prepare_index_document(root.id).document is None
+    assert port.prepare_index_document(first_branch.id).document is None
+    assert port.prepare_index_document(second_branch.id).document is None
+    _assert_no_neighborhood_reads(graph)
 
 
 def test_private_and_superseded_revisions_never_produce_documents():

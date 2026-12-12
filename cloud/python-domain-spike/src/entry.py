@@ -6,6 +6,7 @@ from backup_routes import route_backup_request
 from idea_routes import route_idea_request
 from index_routes import route_index_request
 from mcp_routes import route_mcp_request
+from maintenance_runtime import run_scheduled_maintenance
 from nebula.founder_graph import Asset, AssetKind
 from nebula.founder_graph_mcp import McpReadSurface
 from nebula.founder_graph_mcp_write import McpWriteSurface
@@ -46,6 +47,9 @@ class SyntheticReadPort:
 
 
 class Default(WorkerEntrypoint):
+    async def scheduled(self, controller, env, ctx):
+        await run_scheduled_maintenance(env, controller.cron)
+
     async def fetch(self, request):
         if not isinstance(request, Request):
             request = Request(request)
