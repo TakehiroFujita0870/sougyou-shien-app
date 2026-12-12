@@ -172,6 +172,9 @@ class RelationCandidateJobProcessor:
         return getter(root_id) if callable(getter) else None
 
     def _current_idea_id(self, root_id: str) -> str | None:
+        getter = getattr(self.writes, "get_current_idea_id", None)
+        if callable(getter):
+            return getter(root_id)
         nodes = getattr(self.writes, "nodes", None)
         if callable(nodes):
             ideas = tuple(node for node in nodes() if isinstance(node, Idea) and node.owner_id == self.owner_id)
@@ -365,6 +368,9 @@ class RelationCandidateJobProcessor:
         ))
 
     def _relation_family(self, family_id: str) -> tuple[RelationAssertion, ...]:
+        getter = getattr(self.writes, "get_relation_assertion_family", None)
+        if callable(getter):
+            return tuple(getter(family_id))
         nodes = getattr(self.writes, "nodes", None)
         if callable(nodes):
             return tuple(
