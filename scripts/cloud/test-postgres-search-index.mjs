@@ -175,12 +175,29 @@ try {
       (${quote(job.element_id)},${quote(JSON.stringify(job))}::jsonb),
       (${quote(privateIdea.element_id)},${quote(JSON.stringify(privateIdea))}::jsonb);
     RESET ROLE;`);
+  for (const [index, identity] of ['index_A', 'index-a', 'index-aA', 'index-aa'].entries()) {
+    const mixed = record(`runtime:index-mixed-${index}`, identity, 'idea');
+    sql(`SET ROLE nebula_graph_writer;
+      INSERT INTO nebula_graph.runtime_nodes(element_id,record)
+        VALUES (${quote(mixed.element_id)},${quote(JSON.stringify(mixed))}::jsonb);
+      RESET ROLE;`);
+  }
   const backfill = compile(queries.get('_BACKFILL_PAGE'), {
     owner_id: 'owner-mvp', after_node_id: '', node_types: '{idea,source}', row_limit: 20,
   });
   const backfillRows = rows(`SET ROLE nebula_graph_writer; ${backfill}; RESET ROLE;`);
   if (backfillRows.includes('index-job') || backfillRows.includes('index-private') || !backfillRows.includes('index-child')) {
     throw new Error('keyset backfill included an internal/private row or omitted a shareable node');
+  }
+  if (JSON.stringify(backfillRows) !== JSON.stringify([...backfillRows].sort())) {
+    throw new Error('backfill order differs from the ordinal cursor validation');
+  }
+  const afterMixed = compile(queries.get('_BACKFILL_PAGE'), {
+    owner_id: 'owner-mvp', after_node_id: 'index-aA', node_types: '{idea,source}', row_limit: 20,
+  });
+  const remainingMixed = rows(`SET ROLE nebula_graph_writer; ${afterMixed}; RESET ROLE;`);
+  if (JSON.stringify(remainingMixed) !== JSON.stringify(backfillRows.filter(id => id > 'index-aA'))) {
+    throw new Error('backfill cursor uses a different collation than its ordering');
   }
   const enqueue = compile(queries.get('_BACKFILL_ENQUEUE'), {
     owner_id: 'owner-mvp', node_ids: `{${backfillRows.join(',')}}`,
