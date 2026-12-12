@@ -4,6 +4,14 @@ import { isAllowedGithubUserId } from "./probe.mjs";
 const DOMAIN_BASE = "https://nebula-domain-api";
 const OWNER_HEADER = "owner-mvp";
 const MAX_PAYLOAD_BYTES = 1_048_576;
+const DOMAIN_REQUEST_TIMEOUT_MS = 60_000;
+const TOOL_HTTP_ERROR_CODES = new Map([
+  [400, "invalid_request"],
+  [403, "forbidden"],
+  [404, "not_found"],
+  [409, "conflict"],
+  [429, "rate_limited"],
+]);
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,99}$/;
 const DEFINITION_KEYS = new Set(["name", "title", "description", "readOnly", "annotations", "inputSchema", "outputSchema"]);
 const ANNOTATION_KEYS = new Set(["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]);
@@ -131,10 +139,12 @@ async function requestJson(domainApi, path, { method = "GET", body, invalidCode 
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       redirect: "error",
-      signal: AbortSignal.timeout(8_000),
+      signal: AbortSignal.timeout(DOMAIN_REQUEST_TIMEOUT_MS),
     }));
   } catch { fail("domain_unavailable"); }
-  if (!response.ok) fail("domain_unavailable");
+  if (!response.ok) {
+    fail(method === "POST" ? (TOOL_HTTP_ERROR_CODES.get(response.status) ?? "domain_unavailable") : "domain_unavailable");
+  }
   let payload;
   try { payload = await readJsonLimited(response); }
   catch { fail(invalidCode); }
@@ -154,7 +164,9 @@ async function callDomainTool(domainApi, group, name, arguments_) {
       body: arguments_,
     });
   } catch (error) {
-    const allowedCode = new Set(["domain_unavailable", "invalid_response"]);
+    const allowedCode = new Set([
+      "domain_unavailable", "invalid_response", "invalid_request", "forbidden", "not_found", "conflict", "rate_limited",
+    ]);
     const code = error instanceof DomainMcpError && allowedCode.has(error.code) ? error.code : "domain_unavailable";
     return toolError(code);
   }

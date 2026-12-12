@@ -2,6 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { InMemoryTransport, LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/server";
 import { createDomainServer, DomainMcpError } from "../src/domain-mcp.mjs";
+import { createMcpServerForRequest } from "../src/mcp-server.mjs";
+import { renderMcpConsentPage } from "../src/oauth-consent.mjs";
+import {
+  FOUNDER_GRAPH_MCP_MODE,
+  MCP_AUDIENCE_VERSION,
+  FOUNDER_GRAPH_REFRESH_TOKEN_TTL_SECONDS,
+  oauthTokenLifetimes,
+} from "../src/mcp-mode.mjs";
 import { OWNER_GITHUB_ID } from "../src/probe.mjs";
 
 const OWNER_HEADER = "owner-mvp";
@@ -124,6 +132,7 @@ test("owner-gated catalog registers JSON schemas and forwards calls through fixe
       ["search", { query: 1 }],
       ["search", {}],
       ["search", { query: "safe", extra: true }],
+      ["search", { query: "safe", owner_id: "attacker-owner" }],
       ["capture_idea", { title: 3 }],
     ];
     for (const [name, arguments_] of invalidCalls) {
@@ -148,6 +157,91 @@ test("owner-gated catalog registers JSON schemas and forwards calls through fixe
   } finally {
     await client.close();
   }
+});
+
+test("unset mode keeps the synthetic probe and the founder mode requires a fresh matching grant", async () => {
+  const oldProbeGrant = { githubUserId: OWNER_GITHUB_ID, accessToken: "probe-token" };
+  const legacyServer = await createMcpServerForRequest({}, oldProbeGrant);
+  const legacyClient = await connect(legacyServer);
+  try {
+    const listed = await legacyClient.request("tools/list");
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["save_probe_record", "read_probe_record"]);
+  } finally {
+    await legacyClient.close();
+  }
+
+  const binding = fakeBinding();
+  const founderServer = await createMcpServerForRequest({
+    NEBULA_MCP_MODE: FOUNDER_GRAPH_MCP_MODE,
+    DOMAIN_API: binding,
+  }, {
+    githubUserId: OWNER_GITHUB_ID,
+    mode: FOUNDER_GRAPH_MCP_MODE,
+    audienceVersion: MCP_AUDIENCE_VERSION,
+  });
+  const founderClient = await connect(founderServer);
+  try {
+    const listed = await founderClient.request("tools/list");
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["search", "capture_idea"]);
+  } finally {
+    await founderClient.close();
+  }
+  assert.equal(binding.calls.length, 1);
+  assert.equal(binding.calls[0].headers["x-local-owner-id"], OWNER_HEADER);
+
+  for (const rejectedGrant of [
+    oldProbeGrant,
+    { githubUserId: OWNER_GITHUB_ID, mode: FOUNDER_GRAPH_MCP_MODE, audienceVersion: MCP_AUDIENCE_VERSION + 1 },
+    { githubUserId: OWNER_GITHUB_ID + 1, mode: FOUNDER_GRAPH_MCP_MODE, audienceVersion: MCP_AUDIENCE_VERSION },
+  ]) {
+    const rejectedBinding = fakeBinding();
+    const server = await createMcpServerForRequest({
+      NEBULA_MCP_MODE: FOUNDER_GRAPH_MCP_MODE,
+      DOMAIN_API: rejectedBinding,
+    }, rejectedGrant);
+    const client = await connect(server);
+    try {
+      const listed = await client.request("tools/list");
+      assert.ok(listed.error || listed.result?.tools?.length === 0);
+    } finally {
+      await client.close();
+    }
+    assert.equal(rejectedBinding.calls.length, 0);
+  }
+});
+
+test("founder Graph mode gives a finite rotating refresh grant while the probe remains non-refreshable", () => {
+  assert.deepEqual(oauthTokenLifetimes(undefined), { accessTokenTTL: 3600, refreshTokenTTL: 0 });
+  assert.deepEqual(oauthTokenLifetimes(FOUNDER_GRAPH_MCP_MODE), {
+    accessTokenTTL: 3600,
+    refreshTokenTTL: FOUNDER_GRAPH_REFRESH_TOKEN_TTL_SECONDS,
+  });
+  assert.equal(FOUNDER_GRAPH_REFRESH_TOKEN_TTL_SECONDS, 30 * 24 * 60 * 60);
+});
+
+test("founder consent explains owner-only sharing and AI scope without synthetic probe copy", () => {
+  const details = {
+    clientName: "ChatGPT",
+    clientDomain: "chatgpt.com",
+    redirectHost: "chatgpt.com",
+    redirectIsLoopback: false,
+    scope: [],
+  };
+  const founder = renderMcpConsentPage(details, "<handle>", FOUNDER_GRAPH_MCP_MODE);
+  assert.match(founder, /本人専用の創業知識グラフ/);
+  assert.match(founder, /共有可能な記録の検索・保存・編集/);
+  assert.match(founder, /記録間の意味関係の説明/);
+  assert.match(founder, /意味検索と検索結果の並べ替えには/);
+  assert.match(founder, /検索語と共有可能な検索用文章だけをCloudflareの無料AIへ送信/);
+  assert.match(founder, /Cloudflareの無料AI/);
+  assert.match(founder, /非公開の記録は送信しません/);
+  assert.match(founder, /GitHubの公開プロフィールだけ/);
+  assert.match(founder, /PCを起動し続ける必要はありません/);
+  assert.match(founder, /&#60;handle&#62;/);
+  assert.doesNotMatch(founder, /固定した架空メモ/);
+
+  const synthetic = renderMcpConsentPage(details, "handle", undefined);
+  assert.match(synthetic, /固定した架空メモの保存と読取だけ/);
 });
 
 test("wrong owner receives an empty server without any private Worker request", async () => {
@@ -212,6 +306,77 @@ test("private Worker failures return a fixed safe MCP error without echoing deta
     assert.equal(response.result.content[0].text, JSON.stringify({ code: "domain_unavailable" }));
     assert.doesNotMatch(response.result.content[0].text, /private backend detail/);
   } finally {
+    await client.close();
+  }
+});
+
+test("tool HTTP failures map only known statuses to safe fixed error codes", async () => {
+  const cases = [
+    [400, "invalid_request"],
+    [403, "forbidden"],
+    [404, "not_found"],
+    [409, "conflict"],
+    [429, "rate_limited"],
+    [503, "domain_unavailable"],
+  ];
+  for (const [status, code] of cases) {
+    const binding = fakeBinding({
+      callResponse: new Response(`private failure ${status}`, { status }),
+    });
+    const server = await createDomainServer({ githubUserId: OWNER_GITHUB_ID }, binding);
+    const client = await connect(server);
+    try {
+      const response = await client.request("tools/call", { name: "search", arguments: { query: "safe" } });
+      assert.equal(response.result.isError, true);
+      assert.equal(response.result.content[0].text, JSON.stringify({ code }));
+      assert.doesNotMatch(response.result.content[0].text, /private failure/);
+    } finally {
+      await client.close();
+    }
+  }
+});
+
+test("tool transfer allows up to 60 seconds and maps timeout details to a safe MCP error", async () => {
+  const binding = fakeBinding();
+  const server = await createDomainServer({ githubUserId: OWNER_GITHUB_ID }, binding);
+  const client = await connect(server);
+  const originalTimeout = AbortSignal.timeout;
+  const timeoutBudgets = [];
+  const forwarded = [];
+  const originalFetch = binding.fetch.bind(binding);
+  binding.fetch = async (request) => {
+    const url = new URL(request.url);
+    forwarded.push({
+      method: request.method,
+      pathname: url.pathname,
+      owner: request.headers.get("x-local-owner-id"),
+      authorization: request.headers.get("authorization"),
+      signal: request.signal,
+    });
+    if (request.method === "POST") throw new Error("private timeout detail");
+    return originalFetch(request);
+  };
+  AbortSignal.timeout = (milliseconds) => {
+    timeoutBudgets.push(milliseconds);
+    const controller = new AbortController();
+    controller.abort(new Error("private timeout detail"));
+    return controller.signal;
+  };
+
+  try {
+    const response = await client.request("tools/call", { name: "search", arguments: { query: "safe" } });
+    assert.equal(response.result.isError, true);
+    assert.equal(response.result.content[0].text, JSON.stringify({ code: "domain_unavailable" }));
+    assert.doesNotMatch(response.result.content[0].text, /private timeout detail/);
+    assert.deepEqual(timeoutBudgets, [60_000]);
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0].method, "POST");
+    assert.equal(forwarded[0].pathname, "/v1/founder-graph/mcp/read/search");
+    assert.equal(forwarded[0].owner, OWNER_HEADER);
+    assert.equal(forwarded[0].authorization, null);
+    assert.equal(forwarded[0].signal.aborted, true);
+  } finally {
+    AbortSignal.timeout = originalTimeout;
     await client.close();
   }
 });

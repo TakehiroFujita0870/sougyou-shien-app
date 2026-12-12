@@ -2,75 +2,33 @@ import { env } from "cloudflare:workers";
 import OAuthProvider, {
   AuthorizationError,
   authorizationErrorRedirect,
-  type ConsentDescription,
   type OAuthHelpers,
 } from "@cloudflare/workers-oauth-provider";
-import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
 import { safeAuthReason } from "./auth-diagnostics.mjs";
 import {
-  callProbeBackend,
   isAllowedGithubUserId,
-  probeInputSchema,
   type ProbeAuthProps,
 } from "./probe.mjs";
+import { createMcpServerForRequest } from "./mcp-server.mjs";
+import { renderMcpConsentPage } from "./oauth-consent.mjs";
+import {
+  MCP_AUDIENCE_VERSION,
+  FOUNDER_GRAPH_MCP_MODE,
+  SYNTHETIC_PROBE_MCP_MODE,
+  oauthTokenLifetimes,
+  resolveMcpMode,
+  type McpMode,
+} from "./mcp-mode.mjs";
 import { createBrowserRoutes, createPkcePair, hasReservedBrowserRedirect } from "./browser-routes.mjs";
 
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
 const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const GITHUB_USER_URL = "https://api.github.com/user";
 
-function createServer() {
-  const server = new McpServer({ name: "Nebula架空データ接続試験", version: "0.1.0" });
+async function createServer() {
   const props = getMcpAuthContext()?.props as ProbeAuthProps | undefined;
-
-  if (!props || !isAllowedGithubUserId(props.githubUserId)) return server;
-
-  server.registerTool(
-    "save_probe_record",
-    {
-      description: "指定した試験用識別子に対応する固定の架空メモを保存します。本文は入力できません。",
-      inputSchema: probeInputSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ nonce }) => ({
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(await callProbeBackend("save", props, nonce)),
-        },
-      ],
-    }),
-  );
-
-  server.registerTool(
-    "read_probe_record",
-    {
-      description: "指定した試験用識別子に対応する固定の架空メモを読み取ります。",
-      inputSchema: probeInputSchema,
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ nonce }) => ({
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(await callProbeBackend("read", props, nonce)),
-        },
-      ],
-    }),
-  );
-
-  return server;
+  return createMcpServerForRequest(env, props);
 }
 
 const mcpHandler = createMcpHandler(createServer);
@@ -79,35 +37,6 @@ const apiHandler = {
     return mcpHandler(request, bindings, context);
   },
 } satisfies ExportedHandler<Env>;
-
-function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (character) => "&#" + character.charCodeAt(0) + ";");
-}
-
-function renderConsentPage(details: ConsentDescription, handle: string): string {
-  const clientName = escapeHtml(details.clientName);
-  const clientOrigin = details.clientDomain
-    ? "公開元: <strong>" + escapeHtml(details.clientDomain) + "</strong>。"
-    : "公開元を確認できないアプリです。";
-  const scopeSummary = details.scope.length
-    ? "許可する範囲: " + details.scope.map(escapeHtml).join(", ") + "。"
-    : "この接続で使えるのは、固定した架空メモの保存と読取だけです。";
-  const localWarning = details.redirectIsLoopback
-    ? "<p><strong>この接続は、この端末上のアプリへ認証情報を返します。</strong>接続を始めたアプリの場合だけ続けてください。</p>"
-    : "";
-
-  return (
-    "<!doctype html><html lang=\"ja\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-    "<title>ChatGPT接続の確認</title><main><h1>ChatGPT接続を許可しますか？</h1>" +
-    "<p><strong>" + clientName + "</strong>からの接続です。" + clientOrigin + " 認証情報は <strong>" +
-    escapeHtml(details.redirectHost) + "</strong> へ返されます。</p>" +
-    localWarning +
-    "<p>" + scopeSummary + " GitHubの公開プロフィールだけを確認し、メールやリポジトリにはアクセスしません。</p>" +
-    "<form method=\"post\" action=\"/authorize\"><input type=\"hidden\" name=\"handle\" value=\"" +
-    escapeHtml(handle) + "\"><button name=\"decision\" value=\"approve\">許可してGitHubで確認</button> " +
-    "<button name=\"decision\" value=\"deny\">許可しない</button></form></main></html>"
-  );
-}
 
 function textResponse(message: string, status: number, headers?: Headers): Response {
   const responseHeaders = new Headers(headers);
@@ -134,12 +63,14 @@ function oauthHelpers(bindings: Env): OAuthHelpers {
 }
 
 async function showConsent(request: Request, bindings: Env, browserRoutes: ReturnType<typeof createBrowserRoutes>): Promise<Response> {
+  const mode = resolveMcpMode(bindings.NEBULA_MCP_MODE);
+  if (!mode) return textResponse("接続設定を確認できませんでした。時間をおいて接続し直してください。", 503);
   const oauth = oauthHelpers(bindings);
   const authRequest = await oauth.parseAuthRequest(request);
   const details = await oauth.describeConsent(authRequest);
   const consent = await oauth.beginConsent(authRequest);
   const browserConsent = await browserRoutes.renderConsent(authRequest.clientId, consent.handle);
-  return htmlResponse(browserConsent ?? renderConsentPage(details, consent.handle), consent.headers);
+  return htmlResponse(browserConsent ?? renderMcpConsentPage(details, consent.handle, mode), consent.headers);
 }
 
 async function authorizeGithub(request: Request, bindings: Env, browserRoutes: ReturnType<typeof createBrowserRoutes>): Promise<Response> {
@@ -156,11 +87,14 @@ async function authorizeGithub(request: Request, bindings: Env, browserRoutes: R
     return new Response(null, { status: 302, headers: denied.headers });
   }
 
+  const mode = resolveMcpMode(bindings.NEBULA_MCP_MODE);
+  if (!mode) return textResponse("接続設定を確認できませんでした。時間をおいて接続し直してください。", 503);
+
   const approved = await oauth.approveConsent(request, handle);
   const browserClient = await browserRoutes.isBrowserClient(approved.request.clientId);
   const { verifier, challenge } = await createPkcePair();
   const { state, headers } = await oauth.beginUpstream(approved.request, {
-    data: { verifier, channel: browserClient ? "browser" : "mcp" },
+    data: { verifier, channel: browserClient ? "browser" : "mcp", mode, audienceVersion: MCP_AUDIENCE_VERSION },
     headers: approved.headers,
   });
   const target = new URL(GITHUB_AUTHORIZE_URL);
@@ -214,7 +148,19 @@ async function exchangeGithubCode(
 
 async function finishGithubLogin(request: Request, bindings: Env, browserRoutes: ReturnType<typeof createBrowserRoutes>): Promise<Response> {
   const oauth = oauthHelpers(bindings);
-  const upstream = await oauth.finishUpstream<{ verifier: string; channel?: "browser" | "mcp" }>(request);
+  const upstream = await oauth.finishUpstream<{
+    verifier: string;
+    channel?: "browser" | "mcp";
+    mode: McpMode;
+    audienceVersion: number;
+  }>(request);
+  const configuredMode = resolveMcpMode(bindings.NEBULA_MCP_MODE);
+  if (!configuredMode) return textResponse("接続設定を確認できませんでした。時間をおいて接続し直してください。", 503, upstream.headers);
+  if (upstream.data.mode !== configuredMode || upstream.data.audienceVersion !== MCP_AUDIENCE_VERSION) {
+    upstream.headers.set("Location", authorizationErrorRedirect(upstream.request, "access_denied"));
+    upstream.headers.set("Cache-Control", "no-store");
+    return new Response(null, { status: 302, headers: upstream.headers });
+  }
   const callback = new URL(request.url);
   const code = callback.searchParams.get("code");
 
@@ -265,9 +211,14 @@ async function finishGithubLogin(request: Request, bindings: Env, browserRoutes:
     const { redirectTo } = await oauth.completeAuthorization({
       request: upstream.request,
       userId: String(githubUserId),
-      metadata: { label: "Nebula synthetic probe" },
+      metadata: { label: upstream.data.mode === FOUNDER_GRAPH_MCP_MODE ? "Nebula" : "Nebula synthetic probe" },
       scope: upstream.request.scope,
-      props: { githubUserId, accessToken } satisfies ProbeAuthProps,
+      props: {
+        githubUserId,
+        mode: upstream.data.mode,
+        audienceVersion: upstream.data.audienceVersion,
+        ...(upstream.data.mode === SYNTHETIC_PROBE_MCP_MODE ? { accessToken } : {}),
+      } satisfies ProbeAuthProps,
     });
     upstream.headers.set("Location", redirectTo);
     upstream.headers.set("Cache-Control", "no-store");
@@ -323,6 +274,5 @@ export default new OAuthProvider<Env>({
     ? { code: "invalid_client_metadata", description: "This redirect URI is reserved." }
     : undefined,
   resourceMetadata: { resource: env.MCP_RESOURCE },
-  accessTokenTTL: 3600,
-  refreshTokenTTL: 0,
+  ...oauthTokenLifetimes(env.NEBULA_MCP_MODE),
 });
