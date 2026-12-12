@@ -11,6 +11,7 @@ from typing import Any
 from .founder_graph import (
     NodeType,
 )
+from .founder_graph_errors import DomainValidationError
 from .founder_graph_neo4j import Neo4jGraphGateway
 from .founder_graph_neo4j_idea_brief import _decode_persisted_idea_brief
 from .founder_graph_neo4j_read import parse_node_payload
@@ -104,6 +105,10 @@ def _is_owner_system_lock(labels: list[str], properties: Mapping[str, Any], owne
     return False
 
 
+class _CanonicalNodeDecodeError(Exception):
+    """A validated stored record cannot be represented as its current node type."""
+
+
 def _brief_from_record(record: Mapping[str, Any], owner_id: str):
     properties = record["properties"]
     labels = record["labels"]
@@ -158,13 +163,20 @@ def _decode_hidden_node(record: Any, *, owner_id: str, raw_status: str) -> Any:
     )
     envelope["properties"] = properties
     adjusted = _record(envelope, expected_type="node", element_id=record.element_id)
-    node, _view = _decode_node(adjusted, owner_id)
+    try:
+        node, _view = _decode_node(adjusted, owner_id)
+    except GraphReadError as error:
+        if type(error) is not GraphReadError and not isinstance(error, GraphReadNotFoundError):
+            raise
+        raise _CanonicalNodeDecodeError from None
+    except (DomainValidationError, TypeError, ValueError, KeyError):
+        raise _CanonicalNodeDecodeError from None
     status_value = getattr(node, "status", None)
     try:
         original_status = type(status_value)(raw_status) if isinstance(status_value, Enum) else raw_status
         return replace(node, status=original_status)
     except (TypeError, ValueError):
-        raise GraphReadNotFoundError("admin graph record was not found") from None
+        raise _CanonicalNodeDecodeError from None
 
 
 def _search_text(node_type: NodeType, payload: Mapping[str, Any]) -> str:
@@ -201,6 +213,7 @@ class PostgresGraphAdminReadPort:
         self._snapshot_port = _SnapshotReadPort(self._owner_id)
         self._graph_reads = GraphReadService(self._snapshot_port)
         self._cache: tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...], tuple[Any, ...]] | None = None
+        self._raw_only_node_ids: set[str] = set()
         self._assertion_results: dict[str, RelationPathStep | None] = {}
 
     @property
@@ -210,6 +223,7 @@ class PostgresGraphAdminReadPort:
     def invalidate(self) -> None:
         """Drop request-local inventory after a same-transaction cleanup write."""
         self._cache = None
+        self._raw_only_node_ids.clear()
         self._snapshot_port.snapshot = None
         self._assertion_results.clear()
 
@@ -221,6 +235,13 @@ class PostgresGraphAdminReadPort:
         return [dict(row) for row in self._load_inventory()[2]]
 
     def fetch(self, node_id: str, *, owner_id: str):
+        if not isinstance(owner_id, str) or not owner_id.strip() or owner_id.strip() != self._owner_id:
+            return self._fetcher.fetch(node_id, owner_id=owner_id)
+        if not isinstance(node_id, str) or not node_id.strip() or len(node_id) > 200:
+            return self._fetcher.fetch(node_id, owner_id=owner_id)
+        self._load_inventory()
+        if node_id.strip() in self._raw_only_node_ids:
+            raise GraphReadNotFoundError("node was not found")
         return self._fetcher.fetch(node_id, owner_id=owner_id)
 
     def fetch_idea_brief(self, idea_id: str, *, owner_id: str) -> dict[str, Any]:
@@ -250,6 +271,7 @@ class PostgresGraphAdminReadPort:
 
         payloads: dict[str, dict[str, Any]] = {}
         typed_nodes: dict[str, Any] = {}
+        raw_only_node_ids: set[str] = set()
         briefs_by_root: dict[str, list[Any]] = {}
         element_to_identity: dict[str, str] = {}
         identity_to_element: dict[str, str] = {}
@@ -318,13 +340,30 @@ class PostgresGraphAdminReadPort:
                     raise GraphReadNotFoundError("admin graph record was not found")
                 if kind != node_type.value:
                     raise GraphReadNotFoundError("admin graph record was not found")
+                node = None
                 try:
                     node, _view = _decode_node(decoded_record, self._owner_id)
                 except GraphReadNotFoundError:
                     status = properties.get("status")
-                    if not isinstance(status, str) or status not in NON_CURRENT_STATUSES:
+                    if isinstance(status, str) and status in NON_CURRENT_STATUSES:
+                        try:
+                            node = _decode_hidden_node(
+                                decoded_record, owner_id=self._owner_id, raw_status=status,
+                            )
+                        except _CanonicalNodeDecodeError:
+                            node = None
+                except (DomainValidationError, TypeError, ValueError, KeyError):
+                    node = None
+                except GraphReadError as error:
+                    # Decode-time base errors indicate malformed canonical fields;
+                    # operational read subclasses must still escape to the caller.
+                    if type(error) is not GraphReadError:
                         raise
-                    node = _decode_hidden_node(decoded_record, owner_id=self._owner_id, raw_status=status)
+                    node = None
+                if node is None:
+                    payloads[identity] = dict(payload, node_type=kind)
+                    raw_only_node_ids.add(identity)
+                    continue
                 if getattr(node, "id", None) != identity or getattr(node, "owner_id", None) != self._owner_id:
                     raise GraphReadNotFoundError("admin graph record was not found")
                 payloads[identity] = dict(payload, node_type=kind)
@@ -403,6 +442,7 @@ class PostgresGraphAdminReadPort:
             idea_briefs=tuple(brief for history in briefs_by_root.values() for brief in history),
             latest_idea_briefs=latest_briefs,
         )
+        self._raw_only_node_ids = raw_only_node_ids
         self._cache = payloads, tuple(edges), tuple(legacy)
         return self._cache
 

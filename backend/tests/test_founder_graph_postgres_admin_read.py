@@ -9,6 +9,7 @@ import pytest
 from nebula.founder_graph import (
     Asset,
     Claim,
+    Evidence,
     EgressPolicy,
     NodeType,
     RelationAssertion,
@@ -23,7 +24,9 @@ from nebula.founder_graph_postgres_admin_read import (
     _EDGE_PAGE,
     _NODE_PAGE,
 )
-from nebula.founder_graph_read import GraphReadNotFoundError
+from nebula.founder_graph_postgres_mcp_read import _FETCH_FAMILY
+from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError
+from nebula.graph_admin_audit import safe_graph
 from nebula.graph_admin_mcp import GraphAdminSurface
 from nebula.founder_graph_mcp import McpReadError
 
@@ -128,6 +131,26 @@ class SyntheticAdminDb:
                 })
             rows.sort(key=lambda row: row["edge_element_id"])
             return rows[:params["limit"]]
+        if sql == _FETCH_FAMILY:
+            matching = [
+                row for row in self.nodes
+                if row["record"]["properties"].get("owner_id") == params["owner_id"]
+                and row["record"]["properties"].get("id") == params["node_id"]
+            ]
+            result = []
+            for row in matching[:2]:
+                record = row["record"]
+                properties = record["properties"]
+                result.append({
+                    "element_id": row["element_id"], "labels": record["labels"],
+                    "id": properties.get("id"), "owner_id": properties.get("owner_id"),
+                    "node_type": properties.get("node_type"), "status": properties.get("status"),
+                    "revision": properties.get("revision"),
+                    "supersedes_id": properties.get("supersedes_id"),
+                    "egress_policy": properties.get("egress_policy"),
+                    "payload_json": properties.get("payload_json"), "depth": 0,
+                })
+            return result
         raise AssertionError(f"unexpected admin SQL: {sql}")
 
 
@@ -181,6 +204,147 @@ def test_inventory_uses_all_owner_keyset_pages_without_a_visual_node_limit():
     assert all(page["owner_id"] == OWNER and page["limit"] == 1000 for page in pages)
     assert pages[1]["after"] == "node:claim-0999"
     assert pages[2]["after"] == "node:claim-1004"
+
+
+def _legacy_evidence_fixture():
+    claim = Claim(owner_id=OWNER, id="legacy-evidence-claim", text="Synthetic claim", confidence=0.8)
+    evidence = Evidence(
+        owner_id=OWNER, id="legacy-evidence-node", claim_id=claim.id,
+        material_id="legacy-material", excerpt="synthetic excerpt",
+    )
+    row = _stored_node(evidence)
+    properties = row["record"]["properties"]
+    raw_payload = json.loads(properties["payload_json"])
+    raw_payload.pop("content_chunk_id")
+    raw_payload.pop("char_start")
+    raw_payload.pop("char_end")
+    raw_payload["chunk_id"] = "legacy-chunk-reference"
+    properties["payload_json"] = json.dumps(raw_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return [
+        _stored_node(claim), row,
+    ], [_edge(claim.id, "HAS_EVIDENCE", evidence.id, owner=None)], raw_payload, evidence
+
+
+def test_exact_legacy_evidence_is_preserved_as_raw_inventory_only():
+    nodes, edges, raw_payload, evidence = _legacy_evidence_fixture()
+    reader = PostgresGraphAdminReadPort(SyntheticAdminDb(nodes, edges).fetch, owner_id=OWNER)
+
+    payloads, structural_edges = reader.inventory()
+
+    assert payloads[evidence.id] == {**raw_payload, "node_type": NodeType.EVIDENCE.value}
+    assert ("legacy-evidence-claim", "HAS_EVIDENCE", evidence.id) in structural_edges
+    snapshot = reader._snapshot_port.snapshot
+    assert snapshot is not None
+    assert snapshot.relations == ()
+    assert not any(isinstance(node, Evidence) for node in snapshot.nodes)
+    assert "content_chunk_id" not in payloads[evidence.id]
+    assert "char_start" not in payloads[evidence.id]
+    assert "char_end" not in payloads[evidence.id]
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch(evidence.id, owner_id=OWNER)
+    reader.invalidate()
+    assert reader._raw_only_node_ids == set()
+    reader.inventory()
+    assert evidence.id in reader._raw_only_node_ids
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch(evidence.id, owner_id=OWNER)
+
+
+def test_raw_only_fetch_is_guarded_before_first_read_and_after_invalidation():
+    nodes, edges, _raw_payload, evidence = _legacy_evidence_fixture()
+    db = SyntheticAdminDb(nodes, edges)
+    reader = PostgresGraphAdminReadPort(db.fetch, owner_id=OWNER)
+
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch(evidence.id, owner_id=OWNER)
+    assert reader._cache is not None
+    assert evidence.id in reader._raw_only_node_ids
+    assert all(sql != _FETCH_FAMILY for sql, _params in db.calls)
+
+    reader.invalidate()
+    calls_before = len(db.calls)
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch(evidence.id, owner_id=OWNER)
+    refreshed_calls = db.calls[calls_before:]
+    assert any(sql == _NODE_PAGE for sql, _params in refreshed_calls)
+    assert evidence.id in reader._raw_only_node_ids
+    assert all(sql != _FETCH_FAMILY for sql, _params in refreshed_calls)
+
+    reader.invalidate()
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch(evidence.id, owner_id=OTHER)
+    with pytest.raises(GraphReadError):
+        reader.fetch("", owner_id=OWNER)
+    assert reader._cache is None
+
+
+@pytest.mark.parametrize("corruption", ["unknown_field", "blank_chunk_id", "non_string_chunk_id"])
+def test_known_node_decode_failures_remain_raw_only(corruption):
+    nodes, edges, _raw_payload, evidence = _legacy_evidence_fixture()
+    payload_json = nodes[1]["record"]["properties"]["payload_json"]
+    payload = json.loads(payload_json)
+    if corruption == "unknown_field":
+        payload["unrecognized_field"] = "unexpected"
+    elif corruption == "blank_chunk_id":
+        payload["chunk_id"] = "   "
+    else:
+        payload["chunk_id"] = 42
+    nodes[1]["record"]["properties"]["payload_json"] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    reader = PostgresGraphAdminReadPort(SyntheticAdminDb(nodes, edges).fetch, owner_id=OWNER)
+
+    inventory, structural_edges = reader.inventory()
+
+    assert inventory[evidence.id] == {**payload, "node_type": NodeType.EVIDENCE.value}
+    assert ("legacy-evidence-claim", "HAS_EVIDENCE", evidence.id) in structural_edges
+    assert not any(isinstance(node, Evidence) for node in reader._snapshot_port.snapshot.nodes)
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch(evidence.id, owner_id=OWNER)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("id", "different-id"),
+    ("owner_id", OTHER),
+    ("status", "superseded"),
+    ("egress_policy", EgressPolicy.SHAREABLE.value),
+])
+def test_payload_common_identity_and_policy_mismatches_are_rejected(field, value):
+    nodes, edges, _raw_payload, _evidence = _legacy_evidence_fixture()
+    payload = json.loads(nodes[1]["record"]["properties"]["payload_json"])
+    payload[field] = value
+    nodes[1]["record"]["properties"]["payload_json"] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    reader = PostgresGraphAdminReadPort(SyntheticAdminDb(nodes, edges).fetch, owner_id=OWNER)
+
+    with pytest.raises(GraphReadNotFoundError):
+        reader.inventory()
+
+
+def test_invalid_relation_assertion_is_raw_only_and_audited_as_invalid():
+    nodes, edges, _source, _target, assertion = _relation_fixture()
+    assertion_row = next(row for row in nodes if row["record"]["properties"].get("id") == assertion.id)
+    properties = assertion_row["record"]["properties"]
+    payload = json.loads(properties["payload_json"])
+    payload["predicate"] = "unsupported-predicate"
+    properties["payload_json"] = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    reader = PostgresGraphAdminReadPort(SyntheticAdminDb(nodes, edges).fetch, owner_id=OWNER)
+
+    inventory, structural_edges = reader.inventory()
+
+    assert inventory[assertion.id]["predicate"] == "unsupported-predicate"
+    assert set(structural_edges) == set(relation_assertion_structural_edges(assertion)) | {
+        ("claim-source", "REUSES", "claim-target"),
+    }
+    snapshot = reader._snapshot_port.snapshot
+    assert snapshot is not None
+    assert not any(isinstance(node, RelationAssertion) for node in snapshot.nodes)
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch(assertion.id, owner_id=OWNER)
+    with pytest.raises(GraphReadNotFoundError):
+        reader.fetch_relation_assertion(assertion.id, owner_id=OWNER)
+    graph, _payloads, _edges = safe_graph(AdminComposition(reader), reader)
+    assert any(
+        item.get("id") == assertion.id and item.get("state") == "invalid_support_or_lineage"
+        for item in graph["collections"]["invalid_relations"]
+    )
 
 
 def test_inventory_skips_only_well_formed_owner_internal_locks_without_node_ids():
