@@ -8,6 +8,8 @@
   "account_id": "185641b7a20193616176ac3379e97a62",
   "workers_dev": false,
   "preview_urls": false,
+  "ai": {"binding": "AI"},
+  "vars": {"SEARCH_INFERENCE_SCOPE": "shareable-only-v1"},
   "hyperdrive": [
     {
       "binding": "HYPERDRIVE",
