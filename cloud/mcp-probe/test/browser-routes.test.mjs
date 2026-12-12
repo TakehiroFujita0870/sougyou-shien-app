@@ -220,6 +220,25 @@ test("asset writes require session and CSRF and forward only fixed owner metadat
   assert.equal((await routes.fetch(request("/api/records/asset/asset-1/erase", { method: "POST", headers, body }))).status, 501);
 });
 
+test("idea edit and lifecycle use the same authenticated CSRF boundary", async () => {
+  const paths = [];
+  const { routes, kv } = makeRoutes(async req => {
+    paths.push(new URL(req.url).pathname);
+    assert.equal(req.headers.get("x-local-owner-id"), "owner-mvp");
+    assert.equal(req.headers.has("cookie"), false);
+    return Response.json({ id: "idea-next", revision: 1, replayed: false });
+  });
+  const cookie = await addSession(kv);
+  const session = await createBrowserAuth({ kv, expectedOrigin: ORIGIN, now: () => NOW }).getSession(request("/", { headers: { cookie } }));
+  const headers = { cookie, origin: ORIGIN, "x-csrf-token": session.csrfToken, "content-type": "application/json" };
+  assert.equal((await routes.fetch(request("/api/ideas/id", { method: "PUT", headers: { cookie }, body: "{}" }))).status, 403);
+  assert.equal(paths.length, 0);
+  for (const [path, method] of [["/api/ideas/id", "PUT"], ["/api/records/idea/id/archive", "POST"], ["/api/records/idea/id/restore", "POST"]]) {
+    assert.equal((await routes.fetch(request(path, { method, headers, body: "{}" }))).status, 200);
+    assert.equal(paths.at(-1), path.slice(4));
+  }
+});
+
 test("asset write body limits and errors never expose domain details", async () => {
   for (const status of [400, 403, 404, 409, 503, 500]) {
     const { routes, kv, calls } = makeRoutes(async () => Response.json({ detail: "private-error" }, { status }));

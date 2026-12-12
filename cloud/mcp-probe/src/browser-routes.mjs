@@ -205,8 +205,10 @@ export function createBrowserRoutes(env, { now = Date.now, cryptoImpl = globalTh
     if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method.toUpperCase())) auth.assertMutation(request, session);
     const editAsset = /^\/api\/assets\/[^/]+$/.test(path);
     const lifecycleAsset = /^\/api\/records\/asset\/[^/]+\/(?:archive|restore)$/.test(path);
-    if (editAsset || lifecycleAsset) {
-      if (request.method !== (editAsset ? "PUT" : "POST")) return json({ code: "method_not_allowed" }, 405);
+    const editIdea = /^\/api\/ideas\/[^/]+$/.test(path);
+    const lifecycleIdea = /^\/api\/records\/idea\/[^/]+\/(?:archive|restore)$/.test(path);
+    if (editAsset || lifecycleAsset || editIdea || lifecycleIdea) {
+      if (request.method !== (editAsset || editIdea ? "PUT" : "POST")) return json({ code: "method_not_allowed" }, 405);
       return await writeAsset(request, path.slice("/api".length));
     }
     return json({ code: "not_implemented" }, 501);
