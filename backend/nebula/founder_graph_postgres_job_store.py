@@ -355,6 +355,49 @@ class PostgresFounderGraphJobStore:
         )
         return saved
 
+    def stage_candidate_manifest(
+        self,
+        job_id: str,
+        validated_manifest: Any,
+        *,
+        now: datetime | None = None,
+    ) -> GraphJob:
+        """Persist quote-free candidates on a pending job without taking a lease."""
+        payload, payload_json = _encode_candidate_payload(validated_manifest)
+        encoded_ids = json.dumps(payload.candidate_ids, ensure_ascii=True, separators=(",", ":"))
+        instant = _time(now)
+        normalized_id = _identifier(job_id, "job_id")
+        self._ensure_write_transaction()
+        jobs = self._read_jobs(normalized_id)
+        if not jobs:
+            raise JobStoreError("candidate staging job is unavailable")
+        element_id, record, job = jobs[0]
+        properties = record["properties"]
+        if job.state is not JobState.PENDING:
+            raise JobLeaseError("candidate staging requires a pending job")
+        if any(properties.get(name) is not None for name in ("lease_owner", "lease_token", "lease_expires_at")):
+            raise JobLeaseError("candidate staging cannot replace an active lease")
+        if properties.get("based_on_idea_id") != payload.idea_id or job.brief_id != payload.brief_id:
+            raise JobConflictError("candidate manifest is immutable")
+
+        existing_ids = properties.get("candidate_manifest_json")
+        existing_payload = properties.get("candidate_payloads_json")
+        if existing_ids is not None or existing_payload is not None:
+            if existing_ids == encoded_ids and existing_payload == payload_json:
+                return job
+            raise JobConflictError("candidate manifest is immutable")
+
+        _updated_record, staged = self._append_snapshot(
+            element_id,
+            record,
+            {
+                "candidate_manifest_json": encoded_ids,
+                "candidate_payloads_json": payload_json,
+                "updated_at": _stored_time(instant),
+            },
+        )
+        return staged
+
     def get_candidate_payloads(
         self,
         job_id: str,

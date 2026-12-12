@@ -1,11 +1,23 @@
 {
-  "updated_at": "2026-12-11T16:22:46Z",
-  "baseline_main": "c81055105b47",
+  "updated_at": "2026-12-12T01:25:37Z",
+  "baseline_main": "449eea8c009a",
   "items": [
     {
+      "id": "cloud_search_index", "title": "共有可能な記録のクラウド検索索引", "scope": "owner-shareable-resumable-hybrid-search-index",
+      "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "integrate",
+      "note": "索引生成・最大20件の処理・期限付き排他・最大5回の再試行と、外部AI応答待ちにDBを閉じる検索処理を正式版へ統合。専用DB定義は適用済み。本人が検索文と共有可の検索用文章のCloudflare無料AI送信を承認。実索引作成と通常MCPの有効化は未実施。",
+      "evidence": [{"recorded_at": "2026-12-12T01:25:37Z", "scope": "owner-shareable-resumable-hybrid-search-index", "result": "partial", "reference": "PR #501、main 449eea8c009a。索引unit11件・index runtime6件・search runtime11件、合成PG17のtrigger/旧版無効化/共有範囲/排他/権限/再試行境界が成功。独立レビューで最後の試行の版変更による待機停止を修正。DB適用後も元1117ノード/441関係・public6表を保持し、作業表0/索引0、一般アプリとreaderの作業表権限なし。"}]
+    },
+    {
+      "id": "cloud_idea_write", "title": "クラウドのアイデア編集・削除復元", "scope": "private-postgres-idea-ui-commands-and-gateway-authorization",
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
+      "note": "既存画面が使うアイデア編集・削除・復元の保存経路を稼働。初期版0・再送・同時更新を扱い、本文と履歴を追記で保持する。共有範囲は変更できない。実機確認は内部保存APIと入口の拒否検査で行い、画面をクリックした確認は未実施。",
+      "evidence": [{"recorded_at": "2026-12-12T00:40:51Z", "scope": "private-postgres-idea-ui-commands-and-gateway-authorization", "result": "passed", "reference": "PR #497、main 7e2a1a4173e3。private配備4baec0c2・公開入口7145a920。実保存先で架空Ideaをcapture→edit→archive→restore→archive。再送は同ID/版、古い版は409、最終版4を非表示に戻し通常Idea件数は不変。公開APIは偽owner headerだけでは401、private URLは404。内部catalogは実装済6toolsだけ。固定queryのIntl smokeは重要語を取得しtrue、日本語PGroonga句の一致もtrue。一時CLI停止、8799番listener0。Idea/Neo4j対象15件、PG17実取引、HTTP4件・gateway15件、全体CIと独立レビュー成功。"}]
+    },
+    {
       "id": "cloud_encrypted_backup", "title": "独立した暗号化バックアップと復旧", "scope": "private-daily-kv-backup-and-isolated-restore",
-      "implementation": "implemented", "verification": "passed", "delivery": "mixed", "runtime": "active", "next_action": "integrate",
-      "note": "PC常駐不要の日次暗号化保存を配備し、実データの保存・ダウンロード・本人鍵での復号・空の隔離DBへの復元と全記録照合まで成功。復元用CLIと検査記録を正式版へ統合する。秘密鍵はクラウドへ送らず、PC外の本人管理コピーは別途必要。",
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
+      "note": "PC常駐不要の日次暗号化保存を配備し、実データの保存・ダウンロード・本人鍵での復号・空の隔離DBへの復元と全記録照合まで成功。復元用CLIと検査記録も正式版に統合済み。秘密鍵はクラウドへ送らず、PC外の本人管理コピーは別途必要。",
       "evidence": [{"recorded_at": "2026-12-11T16:22:46Z", "scope": "private-daily-kv-backup-and-isolated-restore", "result": "passed", "reference": "PR #491/#492。内部export配備ed95ed03・暗号化Worker配備1c044e2e。実1712レコード/10641166バイトを11暗号化chunkへ保存し、専用KVから13objectを取得。オフライン復号後、限定label付き空のPG17へ全件復元しreader権限で再export。全記録SHA・表別件数が元コピーと一致し、既存DBへの再復元は拒否。隔離DBは終了済み。元1117ノード/441関係とpublic6表を変更せず、公開URLは内部2Workerとも404。一時CLI待受終了、8799番listener0。侵入検査5件成功。"}]
     },
     {
@@ -50,7 +62,7 @@
     {
       "id": "cloud_product_cutover", "title": "通常データで使うクラウド版への切替", "scope": "production-cloud-mcp-api-ui-cutover",
       "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "active", "next_action": "integrate",
-      "note": "本人用Webのホーム・星空読取とアセット編集・削除復元、内部MCPの記録取得と初期保存、日次暗号化保存は稼働中。公開ChatGPT接続は架空メモ専用のままで、本切替は未完了。検索・レポート更新・意味整理・管理処理の接続と通し確認が残る。ローカルは停止を維持。外部AI検索の送信範囲確認だけは別途回答待ち。",
+      "note": "本人用Webのホーム・星空読取、アセットとアイデアの編集・削除復元、内部MCPの記録取得・初期保存・通常Brief保存、日次暗号化保存は配備済み。公開ChatGPT接続は架空メモ専用のままで、本切替は未完了。検索・意味整理・管理処理の接続とレポート保存を含む通し確認が残る。ローカルは停止を維持。検索文と共有可の検索用文章だけをCloudflare無料AIへ送信する範囲は本人承認済みで、非公開本文は送信しない。",
       "evidence": [{"recorded_at": "2026-12-11T16:10:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "main 2d77b487fc16と実配備の照合。全量保全・原文取込、Web操作、MCP内部fetch/Brief読取・capture、独立KV暗号化保存まで個別の実機検査成功。関連各項目に範囲別の根拠を保持。公開MCPの通常版切替・意味整理・検索モデル有効化を未実施のまま完了と扱わない。"}]
     },
     {

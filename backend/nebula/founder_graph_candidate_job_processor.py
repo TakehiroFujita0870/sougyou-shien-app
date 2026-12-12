@@ -22,6 +22,8 @@ from .founder_graph import (
 from .founder_graph_job_store import (
     CandidatePayloadManifest,
     GraphJob,
+    JobConflictError,
+    JobLeaseError,
     JobState,
     JobStoreError,
 )
@@ -46,6 +48,15 @@ class CandidateManifestConflictError(ValueError):
         super().__init__("candidate manifest conflicts with the saved Brief job")
 
 
+class CandidatePreparationUnavailableError(RuntimeError):
+    """The durable store cannot safely stage this job for later processing."""
+
+    code = "candidate_prepare_unavailable"
+
+    def __init__(self) -> None:
+        super().__init__("candidate preparation is unavailable for this job")
+
+
 class RelationCandidateJobProcessor:
     """Validate once, persist quote-free retry data, and apply assertions idempotently."""
 
@@ -60,6 +71,73 @@ class RelationCandidateJobProcessor:
         self.brief_store = brief_store
         self.owner_id = owner_id
         self.worker_id = worker_id
+
+    def prepare_specific(
+        self,
+        job_id: str,
+        *,
+        raw_manifest: Mapping[str, object],
+    ) -> GraphJob | None:
+        """Validate and persist quote-free candidates without claiming the job."""
+        stage = getattr(self.jobs, "stage_candidate_manifest", None)
+        if not callable(stage):
+            raise CandidatePreparationUnavailableError
+        current = self.jobs.get(job_id)
+        if current is None or current.owner_id != self.owner_id:
+            return None
+        if current.state is JobState.SUPERSEDED:
+            return current
+        if not isinstance(raw_manifest, Mapping):
+            raise CandidateManifestValidationError("candidate manifest must be an object")
+
+        # The Postgres typed Idea getter takes the owner transaction lock. Resolve
+        # it before reading the latest Brief so a concurrent save cannot make the
+        # validation use a Brief from before that lock was acquired.
+        current_idea_id = self._current_idea_id(current.idea_lineage_root_id)
+        latest_brief = self._latest_brief(current.idea_lineage_root_id)
+        # Re-read after the typed getter's owner lock. A competing worker may
+        # have completed or leased this job while this transaction was waiting.
+        current = self.jobs.get(job_id)
+        if current is None or current.owner_id != self.owner_id:
+            return None
+        if current.state is JobState.SUPERSEDED:
+            return current
+        if current.candidate_payload_persisted:
+            self._assert_manifest_matches_job(current, raw_manifest)
+            if current.state is not JobState.PENDING:
+                # Idempotent replay reports the existing state; it never
+                # reopens a lease or a terminal job.
+                return current
+        elif current.state is not JobState.PENDING:
+            raise CandidatePreparationUnavailableError
+        if current_idea_id is None or latest_brief is None:
+            raise CandidatePreparationUnavailableError
+        if (
+            latest_brief.owner_id != self.owner_id
+            or latest_brief.idea_lineage_root_id != current.idea_lineage_root_id
+        ):
+            raise CandidatePreparationUnavailableError
+        if current.brief_id != latest_brief.id or current.based_on_idea_id != current_idea_id:
+            raise CandidateManifestConflictError
+
+        validated = self._validate_raw(raw_manifest, latest_brief, current_idea_id)
+        try:
+            prepared = stage(job_id, validated)
+        except JobConflictError:
+            raise CandidateManifestConflictError from None
+        except JobLeaseError:
+            # A competing processor may have claimed or completed it after the
+            # initial read. Preparation never takes over that lease or terminal job.
+            raise CandidatePreparationUnavailableError from None
+        if (
+            prepared is None
+            or prepared.id != current.id
+            or prepared.owner_id != self.owner_id
+            or prepared.state is not JobState.PENDING
+            or not prepared.candidate_payload_persisted
+        ):
+            raise JobStoreError("candidate staging did not return the prepared pending job")
+        return prepared
 
     def process_specific(
         self,
