@@ -137,7 +137,7 @@ class IndexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.ai.calls, [])
 
     async def test_private_unchanged_and_current_documents_use_bounded_ai_without_open_database(self):
-        leases = tuple(IndexLease(OWNER, name, (str(i + 1) * 32), 1)
+        leases = tuple(IndexLease(OWNER, name, (str(i + 1) * 32), 1, source_generation=0)
                        for i, name in enumerate(("private", "same", "new")))
         self.database.leases = leases
         current = document("new", "A shareable current idea")
@@ -162,7 +162,7 @@ class IndexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.database.active, 0)
 
     async def test_invalid_model_vector_is_a_safe_finite_retry_failure(self):
-        self.database.leases = (IndexLease(OWNER, "new", "f" * 32, 1),)
+        self.database.leases = (IndexLease(OWNER, "new", "f" * 32, 1, source_generation=0),)
         self.database.preparations = {"new": IndexPreparation(document("new", "shareable text"), False)}
         self.ai.result = {"shape": [1, 2], "data": [[0.1, 0.2]]}
 
@@ -175,7 +175,7 @@ class IndexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.database.finish_calls, [])
 
     async def test_ai_error_details_are_not_returned_and_failure_is_retriable(self):
-        self.database.leases = (IndexLease(OWNER, "new", "a" * 32, 1),)
+        self.database.leases = (IndexLease(OWNER, "new", "a" * 32, 1, source_generation=0),)
         self.database.preparations = {"new": IndexPreparation(document("new", "shareable text"), False)}
         self.ai.error = RuntimeError("private upstream detail")
 
@@ -201,8 +201,8 @@ class IndexRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.database.transactions, [])
 
     async def test_targeted_claim_only_processes_the_fixed_node_after_closing_database_for_ai(self):
-        target = IndexLease(OWNER, "idea-target", "e" * 32, 1)
-        unrelated = IndexLease(OWNER, "idea-unrelated", "f" * 32, 1)
+        target = IndexLease(OWNER, "idea-target", "e" * 32, 1, source_generation=0)
+        unrelated = IndexLease(OWNER, "idea-unrelated", "f" * 32, 1, source_generation=0)
         self.database.leases = (unrelated, target)
         self.database.preparations = {
             "idea-target": IndexPreparation(document("idea-target", "shareable target"), False),
