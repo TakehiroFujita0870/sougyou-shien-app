@@ -12,6 +12,7 @@ from nebula.founder_graph import (
     NodeType,
     RelationType,
     Relationship,
+    Source,
     Status,
 )
 from nebula.founder_graph_neo4j_codec import node_properties
@@ -47,14 +48,14 @@ def test_runtime_can_inject_the_accepted_japanese_word_query_before_sql():
     assert calls[0][1]["query"] == '"福島" OR "小さく" OR "創業"'
 
 
-def _stored_node(node: Idea, element_id: str | None = None) -> dict:
+def _stored_node(node: Idea | Source, element_id: str | None = None) -> dict:
     identity = element_id or f"archive:{node.id}"
     return {
         "element_id": identity,
         "record": {
             "element_id": identity,
             "record_type": "node",
-            "labels": ["Idea"],
+            "labels": [type(node).__name__],
             "properties": node_properties(node),
         },
     }
@@ -327,6 +328,21 @@ def test_search_hydration_uses_indexed_stable_id_lookups_and_deduplicated_edge_i
     assert "('idea', 'asset', 'person')" in family_sql
     assert "family.path" not in family_sql
 
+    family_projection = family_sql.split("), target as materialized", 1)[0]
+    recursive_expansion = family_sql.split(", family(element_id) as", 1)[1].split(
+        "), family_ids as materialized", 1
+    )[0]
+    assert "current_family_nodes as materialized" in family_sql
+    assert "from nebula_graph.base_nodes b" in family_projection
+    assert family_projection.count("join nebula_graph.read_nodes current") == 1
+    assert "order by element_id" in family_sql
+    assert "order by b.element_id" not in family_sql
+    assert "nebula_graph.base_nodes" not in recursive_expansion
+    assert "nebula_graph.read_nodes" not in recursive_expansion
+    assert "lateral" not in recursive_expansion
+    assert "neighbor.node_id = current.supersedes_id" in recursive_expansion
+    assert "neighbor.supersedes_id = current.node_id" in recursive_expansion
+
     candidate_ids_sql = edge_sql.split("candidate_edge_ids as", 1)[1].split(") select", 1)[0]
     assert candidate_ids_sql.count("join nebula_graph.read_relationships edge") == 2
     assert candidate_ids_sql.count("union") == 1
@@ -352,6 +368,33 @@ def test_family_hydration_deduplicates_seed_ids_before_recursive_expansion() -> 
     assert family_calls
     assert all(params["node_ids"] == list(dict.fromkeys(params["node_ids"])) for params in family_calls)
     assert all(params["row_limit"] == _MAX_FAMILY_ROWS + 1 for params in family_calls)
+
+
+def test_family_query_skips_known_nonfamily_nodes_but_keeps_unchecked_ids() -> None:
+    source = Source(owner_id=OWNER, id="known-source", title="Synthetic source")
+    rows = {source.id: _stored_node(source)}
+    calls: list[tuple[str, dict]] = []
+
+    def fetch(sql, params):
+        parameters = dict(params)
+        calls.append((sql, parameters))
+        if sql == _READ_NODE_ROWS:
+            return [rows[node_id] for node_id in parameters["node_ids"] if node_id in rows]
+        if sql == _READ_NODE_FAMILIES:
+            return []
+        if sql == _READ_NEIGHBORHOOD_EDGES:
+            return []
+        raise AssertionError(f"unexpected synthetic SQL: {sql[:80]}")
+
+    port = PostgresGraphSearchPort(fetch, owner_id=OWNER)
+    port._hydrate_snapshot(((dict(node_id=source.id), None),), OWNER)
+    assert not any(sql == _READ_NODE_FAMILIES for sql, _params in calls)
+
+    calls.clear()
+    port._hydrate_snapshot(((dict(node_id="not-yet-loaded"), None),), OWNER)
+    family_calls = [params for sql, params in calls if sql == _READ_NODE_FAMILIES]
+    assert len(family_calls) == 1
+    assert family_calls[0]["node_ids"] == ["not-yet-loaded"]
 
 
 def _family_records(size: int, *, cycle: bool = False):

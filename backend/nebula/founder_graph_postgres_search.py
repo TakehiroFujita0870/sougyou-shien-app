@@ -85,46 +85,37 @@ order by target.node_id, current.element_id
 limit %(row_limit)s
 """
 _READ_NODE_FAMILIES = """
-with recursive target as materialized (
-  select distinct b.element_id
+with recursive current_family_nodes as materialized (
+  select current.element_id,
+         current.record->'properties'->>'owner_id' as owner_id,
+         current.record->'properties'->>'id' as node_id,
+         current.record->'properties'->>'node_type' as node_type,
+         current.record->'properties'->>'supersedes_id' as supersedes_id
   from nebula_graph.base_nodes b
+  join nebula_graph.read_nodes current on current.element_id = b.element_id
   where b.record->'properties'->>'owner_id' = %(owner_id)s
-    and b.record->'properties'->>'id' = any(%(node_ids)s::text[])
     and b.record->'properties'->>'node_type' in ('idea', 'asset', 'person')
-  order by b.element_id
+), target as materialized (
+  select distinct element_id
+  from current_family_nodes
+  where owner_id = %(owner_id)s
+    and node_id = any(%(node_ids)s::text[])
+    and node_type in ('idea', 'asset', 'person')
+  order by element_id
   limit %(row_limit)s
 ), family(element_id) as (
   select element_id from target
   union
-  select neighbors.element_id
+  select neighbor.element_id
   from family
-  join nebula_graph.read_nodes current on current.element_id = family.element_id
-  cross join lateral (select current.record->'properties' as p) current_node
-  cross join lateral (
-    select previous_current.element_id
-    from nebula_graph.base_nodes previous_base
-    join nebula_graph.read_nodes previous_current
-      on previous_current.element_id = previous_base.element_id
-    where current_node.p->>'owner_id' = %(owner_id)s
-      and current_node.p->>'node_type' in ('idea', 'asset', 'person')
-      and previous_base.record->'properties'->>'owner_id' = %(owner_id)s
-      and previous_base.record->'properties'->>'node_type' = current_node.p->>'node_type'
-      and previous_base.record->'properties'->>'id' = current_node.p->>'supersedes_id'
-      and previous_current.record->'properties'->>'owner_id' = %(owner_id)s
-      and previous_current.record->'properties'->>'node_type' = current_node.p->>'node_type'
-    union
-    select next_current.element_id
-    from nebula_graph.base_nodes next_base
-    join nebula_graph.read_nodes next_current
-      on next_current.element_id = next_base.element_id
-    where current_node.p->>'owner_id' = %(owner_id)s
-      and current_node.p->>'node_type' in ('idea', 'asset', 'person')
-      and next_base.record->'properties'->>'owner_id' = %(owner_id)s
-      and next_base.record->'properties'->>'node_type' = current_node.p->>'node_type'
-      and next_current.record->'properties'->>'owner_id' = %(owner_id)s
-      and next_current.record->'properties'->>'node_type' = current_node.p->>'node_type'
-      and next_current.record->'properties'->>'supersedes_id' = current_node.p->>'id'
-  ) neighbors
+  join current_family_nodes current on current.element_id = family.element_id
+  join current_family_nodes neighbor
+    on neighbor.owner_id = current.owner_id
+   and neighbor.node_type = current.node_type
+   and (neighbor.node_id = current.supersedes_id
+        or neighbor.supersedes_id = current.node_id)
+  where current.owner_id = %(owner_id)s
+    and current.node_type in ('idea', 'asset', 'person')
 ), family_ids as materialized (
   select element_id from family limit %(row_limit)s
 )
@@ -812,6 +803,10 @@ class PostgresGraphSearchPort:
 
         def load_families(node_ids: Sequence[str]) -> None:
             ids = tuple(dict.fromkeys(item for item in node_ids if isinstance(item, str) and item))
+            ids = tuple(
+                node_id for node_id in ids
+                if node_id not in records or records[node_id].node_type in _FAMILY_NODE_TYPES
+            )
             if not ids:
                 return
             rows = _query_rows(self._fetch_rows, _READ_NODE_FAMILIES, {
