@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 
@@ -6,7 +6,7 @@ const docker = process.env.NEBULA_DOCKER_CLI || 'docker';
 const container = 'nebula-postgres-search-index-' + process.pid;
 const image = 'public.ecr.aws/supabase/postgres:17.12.0.002';
 const indexSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_index.py', import.meta.url), 'utf8');
-const wanted = new Set(['_EXPIRE_EXHAUSTED', '_CLAIM_QUEUE', '_BACKFILL_PAGE', '_BACKFILL_ENQUEUE', '_LEASED_ITEM', '_FAIL_QUEUE', '_REQUEUE_CHANGED']);
+const wanted = new Set(['_EXPIRE_EXHAUSTED', '_CLAIM_QUEUE', '_BACKFILL_PAGE', '_BACKFILL_ENQUEUE', '_LEASED_ITEM', '_FAIL_QUEUE', '_REQUEUE_CHANGED', '_SOURCE_GENERATION', '_LOCK_SOURCE_GENERATION']);
 const queries = new Map([...indexSource.matchAll(/^([_A-Z]+)\s*=\s*"""([\s\S]*?)"""/gm)]
   .filter(([, name]) => wanted.has(name)).map(([, name, sql]) => [name, sql]));
 let started = false;
@@ -20,6 +20,36 @@ function run(args, input, allowFailure = false) {
     throw new Error('isolated Postgres index command failed');
   }
   return result;
+}
+
+function startPsqlSession(input, readyMarker) {
+  const child = spawn(docker, ['exec', '-i', container, 'psql', '-U', 'postgres',
+    '-v', 'ON_ERROR_STOP=1', '-qAt'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  let readyResolve;
+  let readyReject;
+  const ready = new Promise((resolve, reject) => {
+    readyResolve = resolve;
+    readyReject = reject;
+  });
+  const done = new Promise(resolve => {
+    child.stdout.on('data', chunk => {
+      stdout += chunk.toString();
+      if (stdout.includes(readyMarker)) readyResolve();
+    });
+    child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+    child.on('error', error => {
+      readyReject(error);
+      resolve({ status: null, stdout, stderr });
+    });
+    child.on('close', status => {
+      if (!stdout.includes(readyMarker)) readyReject(new Error('lock holder exited before its marker'));
+      resolve({ status, stdout, stderr });
+    });
+  });
+  child.stdin.end(input);
+  return { ready, done, kill: () => child.kill() };
 }
 
 function quote(value) {
@@ -84,6 +114,9 @@ try {
     'graph-search.sql', 'graph-search-index-queue.sql']) {
     sql(readFileSync(new URL('./' + file, import.meta.url), 'utf8'));
   }
+  const generationMigration = readFileSync(new URL('./graph-search-source-generation.sql', import.meta.url), 'utf8');
+  sql(generationMigration);
+  sql(generationMigration);
   sql('GRANT nebula_graph_reader TO postgres WITH INHERIT FALSE, SET TRUE; GRANT nebula_graph_writer TO postgres WITH INHERIT FALSE, SET TRUE;');
   const extensions = rows("SELECT name FROM pg_available_extensions WHERE name IN ('pgroonga','vector') ORDER BY name;");
   if (extensions.join(',') !== 'pgroonga,vector') throw new Error('local PostgreSQL image lacks required extensions');
@@ -95,6 +128,101 @@ try {
       has_table_privilege('service_role','nebula_graph.search_index_queue','SELECT'),
       has_table_privilege('service_role','nebula_graph.search_documents','SELECT');`);
   if (grants.length !== 1 || grants[0] !== 't|t|f|f|f') throw new Error('index queue or document grants are too broad or incomplete');
+
+  currentCheck = 'source generation grants and rerunnable migration';
+  const generationGrants = rows(`SELECT has_table_privilege('nebula_graph_writer','nebula_graph.search_source_generation','SELECT'),
+      has_table_privilege('nebula_graph_writer','nebula_graph.search_source_generation','UPDATE'),
+      has_table_privilege('nebula_graph_reader','nebula_graph.search_source_generation','SELECT'),
+      has_table_privilege('service_role','nebula_graph.search_source_generation','SELECT'),
+      has_function_privilege('nebula_graph_writer','nebula_graph.lock_search_source_generation(text)','EXECUTE'),
+      has_function_privilege('nebula_graph_importer','nebula_graph.lock_search_source_generation(text)','EXECUTE'),
+      has_function_privilege('nebula_graph_writer','nebula_graph.bump_search_source_generation()','EXECUTE'),
+      (SELECT count(*) FROM pg_trigger WHERE tgname='graph_search_generation' AND NOT tgisinternal);`);
+  if (generationGrants.length !== 1 || generationGrants[0] !== 't|f|f|f|t|f|f|5') {
+    throw new Error('source generation grants or statement triggers are too broad or incomplete');
+  }
+
+  currentCheck = 'raw and ownerless relationship writes advance source generation once per statement';
+  const generationBefore = Number(rows("SELECT generation FROM nebula_graph.search_source_generation WHERE owner_id='owner-mvp';")[0]);
+  const generationA = record('base:generation-a', 'generation-a', 'idea');
+  const generationB = record('base:generation-b', 'generation-b', 'idea');
+  const generationSource = record('base:generation-source', 'generation-source', 'source');
+  const nodeChunkText = JSON.stringify(generationA) + JSON.stringify(generationB) + JSON.stringify(generationSource);
+  sql(`INSERT INTO nebula_graph.import_chunks(id,kind,content_hash,bytes,records)
+    VALUES ('nodes-9001','nodes',repeat('d',64),${Buffer.byteLength(nodeChunkText)},3),
+      ('relationships-9001','relationships',repeat('e',64),1,1);
+    SET ROLE nebula_graph_importer;
+    INSERT INTO nebula_graph.nodes(element_id,import_chunk_id,raw_line) VALUES
+      (${quote(generationA.element_id)},'nodes-9001',${quote(JSON.stringify(generationA))}),
+      (${quote(generationB.element_id)},'nodes-9001',${quote(JSON.stringify(generationB))}),
+      (${quote(generationSource.element_id)},'nodes-9001',${quote(JSON.stringify(generationSource))});
+    RESET ROLE;`);
+  const ownerlessRelationship = {
+    element_id: 'edge:generation-ownerless', record_type: 'relationship',
+    start_node_element_id: generationA.element_id, end_node_element_id: generationB.element_id,
+    type: 'SUPPORTS', properties: { id: 'generation-ownerless-edge' },
+  };
+  sql(`SET ROLE nebula_graph_importer;
+    INSERT INTO nebula_graph.relationships(element_id,import_chunk_id,source_element_id,target_element_id,raw_line)
+      VALUES ('edge:generation-ownerless','relationships-9001',${quote(generationA.element_id)},
+        ${quote(generationB.element_id)},${quote(JSON.stringify(ownerlessRelationship))});
+    RESET ROLE;`);
+  const generationAfterRaw = Number(rows("SELECT generation FROM nebula_graph.search_source_generation WHERE owner_id='owner-mvp';")[0]);
+  const acceptedOwnerlessRelationship = rows("SELECT count(*) FROM nebula_graph.relationships WHERE record->'properties'->>'owner_id' IS NULL;")[0];
+  if (generationAfterRaw !== generationBefore + 2 || acceptedOwnerlessRelationship !== '1') {
+    throw new Error('raw source or ownerless relationship mutation missed its generation bump');
+  }
+  const runtimeRelationship = {
+    element_id: 'runtime:edge-generation', record_type: 'relationship',
+    start_node_element_id: generationA.element_id, end_node_element_id: generationB.element_id,
+    type: 'SUPPORTS', properties: { id: 'runtime-edge-generation', owner_id: 'owner-mvp' },
+  };
+  sql(`SET ROLE nebula_graph_writer;
+    INSERT INTO nebula_graph.runtime_relationships(element_id,record)
+      VALUES ('runtime:edge-generation',${quote(JSON.stringify(runtimeRelationship))}::jsonb);
+    RESET ROLE;`);
+  const generationAfterRuntimeEdge = Number(rows("SELECT generation FROM nebula_graph.search_source_generation WHERE owner_id='owner-mvp';")[0]);
+  if (generationAfterRuntimeEdge !== generationAfterRaw + 1) {
+    throw new Error('runtime relationship statement did not advance source generation once');
+  }
+
+  currentCheck = 'two-session source mutation waits for short finalization lock';
+  const generationBeforeFence = Number(rows("SELECT generation FROM nebula_graph.search_source_generation WHERE owner_id='owner-mvp';")[0]);
+  const fencedNode = record('base:generation-fenced', 'generation-fenced', 'idea');
+  const fencedRaw = JSON.stringify(fencedNode);
+  sql(`INSERT INTO nebula_graph.import_chunks(id,kind,content_hash,bytes,records)
+    VALUES ('nodes-9002','nodes',repeat('f',64),${Buffer.byteLength(fencedRaw)},1);`);
+  const holder = startPsqlSession(`BEGIN;
+    SET ROLE nebula_graph_writer;
+    SELECT nebula_graph.lock_search_source_generation('owner-mvp');
+    SELECT 'generation-lock-held';
+    SELECT pg_sleep(3);
+    COMMIT;`, 'generation-lock-held');
+  try {
+    await Promise.race([holder.ready, setTimeout(5000).then(() => { throw new Error('generation row lock was not acquired'); })]);
+    const blockedWrite = run(['exec', '-i', container, 'psql', '-U', 'postgres', '-v', 'ON_ERROR_STOP=1', '-qAt'],
+      `BEGIN; SET ROLE nebula_graph_importer; SET LOCAL lock_timeout='300ms';
+       INSERT INTO nebula_graph.nodes(element_id,import_chunk_id,raw_line)
+         VALUES (${quote(fencedNode.element_id)},'nodes-9002',${quote(fencedRaw)});
+       COMMIT;`, true);
+    if (blockedWrite.status === 0 || !/lock timeout/i.test(blockedWrite.stderr)) {
+      throw new Error('concurrent source mutation was not fenced by the generation row lock');
+    }
+    const rolledBack = rows(`SELECT count(*) FROM nebula_graph.nodes WHERE element_id=${quote(fencedNode.element_id)};`)[0];
+    if (rolledBack !== '0') throw new Error('timed-out concurrent source mutation was partially committed');
+    const holderResult = await holder.done;
+    if (holderResult.status !== 0) throw new Error('generation finalization lock holder failed');
+    sql(`SET ROLE nebula_graph_importer;
+      INSERT INTO nebula_graph.nodes(element_id,import_chunk_id,raw_line)
+        VALUES (${quote(fencedNode.element_id)},'nodes-9002',${quote(fencedRaw)});
+      RESET ROLE;`);
+    const generationAfterRetry = Number(rows("SELECT generation FROM nebula_graph.search_source_generation WHERE owner_id='owner-mvp';")[0]);
+    if (generationAfterRetry !== generationBeforeFence + 1) {
+      throw new Error('source mutation did not advance generation after finalization released its lock');
+    }
+  } finally {
+    holder.kill();
+  }
 
   currentCheck = 'source writes invalidate leases and remove stale/private text';
   const vector = '[' + Array(1024).fill('0').join(',') + ']';

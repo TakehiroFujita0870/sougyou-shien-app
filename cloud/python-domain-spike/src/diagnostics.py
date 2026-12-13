@@ -18,7 +18,8 @@ _ORIGIN_FILES = frozenset({
     "database.py", "founder_graph_postgres_admin_read.py",
     "founder_graph_postgres_brief_write.py", "founder_graph_postgres_workspace.py",
     "founder_graph_source_decode.py", "founder_graph_mcp_research.py",
-    "founder_graph_postgres_index.py", "index_runtime.py",
+    "founder_graph_postgres_index.py", "founder_graph_postgres_search.py",
+    "founder_graph_postgres_mcp_read.py", "index_runtime.py",
 })
 
 

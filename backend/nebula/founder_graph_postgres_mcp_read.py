@@ -25,12 +25,13 @@ from .founder_graph_read import (
 
 _FETCH_FAMILY = """
 WITH RECURSIVE target AS (
-  SELECT element_id, record
-  FROM nebula_graph.read_nodes
-  WHERE record->'properties'->>'owner_id' = %(owner_id)s
-    AND record->'properties'->>'id' = %(node_id)s
-  ORDER BY element_id
-  LIMIT 2
+  SELECT n.element_id, n.record
+  FROM (
+    SELECT element_id FROM nebula_graph.base_nodes
+    WHERE record->'properties'->>'owner_id' = %(owner_id)s
+      AND record->'properties'->>'id' = %(node_id)s
+    ORDER BY element_id LIMIT 2
+  ) t JOIN nebula_graph.read_nodes n USING (element_id)
 ), family(element_id, record, path, depth) AS (
   SELECT element_id, record, ARRAY[element_id]::text[], 0 FROM target
   UNION ALL

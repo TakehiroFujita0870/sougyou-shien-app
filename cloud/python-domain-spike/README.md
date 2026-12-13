@@ -90,7 +90,11 @@ real Cloudflare inference require the explicit `shareable-only-v1` setting,
 implementing the owner's approved scope of queries and current shareable search
 text only. Private bodies are never indexed or sent. The derived search index
 and pending index keys can be rebuilt after restoring the graph backup: apply
-`graph-search.sql` and `graph-search-index-queue.sql`, then run bounded keyset
-backfill and index batches. They are not additional knowledge records in the
+`graph-search.sql`, `graph-search-index-queue.sql`, then
+`graph-search-source-generation.sql` before starting the index worker. This last
+migration also works with the previous worker during rollout or rollback. A source
+write changes the generation in the same transaction, so the worker can discard
+stale inference results without traversing the graph under the write lock.
+After a restore, run bounded keyset backfill and index batches. They are not additional knowledge records in the
 backup format. The isolated SQL harness uses synthetic data only:
 `node scripts/cloud/test-postgres-search.mjs` from the repository root.
