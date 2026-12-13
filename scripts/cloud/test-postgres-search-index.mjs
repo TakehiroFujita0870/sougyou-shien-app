@@ -6,7 +6,7 @@ const docker = process.env.NEBULA_DOCKER_CLI || 'docker';
 const container = 'nebula-postgres-search-index-' + process.pid;
 const image = 'public.ecr.aws/supabase/postgres:17.12.0.002';
 const indexSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_index.py', import.meta.url), 'utf8');
-const wanted = new Set(['_EXPIRE_EXHAUSTED', '_CLAIM_QUEUE', '_BACKFILL_PAGE', '_BACKFILL_ENQUEUE', '_LEASED_ITEM', '_FAIL_QUEUE', '_REQUEUE_CHANGED', '_SOURCE_GENERATION', '_LOCK_SOURCE_GENERATION']);
+const wanted = new Set(['_EXPIRE_EXHAUSTED', '_CLAIM_QUEUE', '_BACKFILL_PAGE', '_BACKFILL_ENQUEUE', '_LEASED_ITEM', '_FAIL_QUEUE', '_REQUEUE_CHANGED', '_SOURCE_GENERATION', '_LOCK_SOURCE_GENERATION', '_INDEX_NODE_IDENTITY']);
 const queries = new Map([...indexSource.matchAll(/^([_A-Z]+)\s*=\s*"""([\s\S]*?)"""/gm)]
   .filter(([, name]) => wanted.has(name)).map(([, name, sql]) => [name, sql]));
 let started = false;
@@ -147,6 +147,7 @@ try {
   const generationA = record('base:generation-a', 'generation-a', 'idea');
   const generationB = record('base:generation-b', 'generation-b', 'idea');
   const generationSource = record('base:generation-source', 'generation-source', 'source');
+  generationSource.properties.search_embedding_e5base = Array(1024).fill(0);
   const nodeChunkText = JSON.stringify(generationA) + JSON.stringify(generationB) + JSON.stringify(generationSource);
   sql(`INSERT INTO nebula_graph.import_chunks(id,kind,content_hash,bytes,records)
     VALUES ('nodes-9001','nodes',repeat('d',64),${Buffer.byteLength(nodeChunkText)},3),
@@ -171,6 +172,15 @@ try {
   const acceptedOwnerlessRelationship = rows("SELECT count(*) FROM nebula_graph.relationships WHERE record->'properties'->>'owner_id' IS NULL;")[0];
   if (generationAfterRaw !== generationBefore + 2 || acceptedOwnerlessRelationship !== '1') {
     throw new Error('raw source or ownerless relationship mutation missed its generation bump');
+  }
+  currentCheck = 'index identity lookup avoids returning stored embedding vectors';
+  const identityQuery = compile(queries.get('_INDEX_NODE_IDENTITY'), {
+    owner_id: 'owner-mvp', node_id: 'generation-source',
+  });
+  const identity = rows(`SET ROLE nebula_graph_reader; ${identityQuery}; RESET ROLE;`);
+  if (identity.length !== 1 || identity[0] !== 'base:generation-source|generation-source|owner-mvp|source'
+      || identity.join('').includes('search_embedding_e5base')) {
+    throw new Error('index identity query returned an invalid row or a large embedding payload');
   }
   const runtimeRelationship = {
     element_id: 'runtime:edge-generation', record_type: 'relationship',

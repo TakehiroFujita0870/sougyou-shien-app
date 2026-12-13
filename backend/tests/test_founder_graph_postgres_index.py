@@ -5,11 +5,13 @@ from hashlib import sha256
 
 import pytest
 
-from nebula.founder_graph import Asset, EgressPolicy, Idea, NodeType
+from nebula.founder_graph import Asset, EgressPolicy, Idea, NodeType, Source
 from nebula.founder_graph_neo4j_codec import node_properties
+from nebula.founder_graph_read import GraphReadSnapshot
 from nebula.founder_graph_postgres_index import (
     GraphIndexInvalidRequest,
     GraphIndexUnavailable,
+    _INDEX_NODE_IDENTITY,
     IndexDocument,
     IndexLease,
     PostgresGraphIndexPort,
@@ -106,6 +108,19 @@ class GraphFixture:
                     for item in family.values()]
         if sql == _READ_NODE_ROWS:
             return [self.rows[node_id] for node_id in values["node_ids"] if node_id in self.rows]
+        if sql == _INDEX_NODE_IDENTITY:
+            row = self.rows.get(values["node_id"])
+            if row is None:
+                return []
+            properties = row["record"]["properties"]
+            if properties["owner_id"] != values["owner_id"]:
+                return []
+            return [{
+                "element_id": row["element_id"],
+                "node_id": properties["id"],
+                "owner_id": properties["owner_id"],
+                "node_type": properties["node_type"],
+            }]
         if sql == _READ_NODE_FAMILIES:
             return [{**row, "depth": 0} for row in self.rows.values()]
         if sql in {_READ_NEIGHBORHOOD_EDGES, _READ_ASSERTION_FAMILIES}:
@@ -217,6 +232,8 @@ def test_idea_and_asset_preparation_uses_current_mcp_fetch_without_graph_walk(no
     assert prepared.document.search_text == public_search_text(fetched)
     assert prepared.document.document_hash == public_search_hash(fetched)
     assert all(params.get("owner_id") == OWNER for _sql, params in graph.calls if "owner_id" in params)
+    assert any(sql == _INDEX_NODE_IDENTITY for sql, _params in graph.calls)
+    assert not any(sql == _READ_NODE_ROWS for sql, _params in graph.calls)
     _assert_no_neighborhood_reads(graph)
 
 
@@ -320,6 +337,41 @@ def test_clearly_private_record_exits_before_snapshot_hydration():
     assert port.prepare_index_document(private.id).document is None
     assert not any(sql == _READ_NODE_ROWS for sql, _params in graph.calls)
     _assert_no_neighborhood_reads(graph)
+
+
+def test_source_indexing_still_requires_canonical_snapshot_eligibility():
+    source = Source(
+        owner_id=OWNER, id="source-current", title="Current source",
+        egress_policy=EgressPolicy.SHAREABLE,
+    )
+    graph, _cursor, port = _port((source,))
+    snapshot = GraphReadSnapshot((source,), (), (), (), ())
+    hydration_calls = []
+
+    def reject_from_canonical_snapshot(candidates, owner_id):
+        hydration_calls.append((candidates, owner_id))
+        view = port._search._fetcher.fetch(source.id, owner_id=owner_id)
+        return snapshot, {source.id: view}, set()
+
+    port._search._hydrate_snapshot = reject_from_canonical_snapshot
+
+    prepared = port.prepare_index_document(source.id)
+
+    assert prepared.document is None
+    assert hydration_calls and hydration_calls[0][1] == OWNER
+    assert any(sql == _INDEX_NODE_IDENTITY for sql, _params in graph.calls)
+
+
+def test_index_snapshot_reuses_exact_node_rows_within_repeatable_read_preparation():
+    idea = Idea(owner_id=OWNER, id="idea-row-cache", title="Cache fixture")
+    graph, _cursor, port = _port((idea,))
+    params = {"owner_id": OWNER, "node_ids": [idea.id], "row_limit": 1001}
+
+    first = port._search_fetch_rows(_READ_NODE_ROWS, params)
+    second = port._search_fetch_rows(_READ_NODE_ROWS, params)
+
+    assert first == second
+    assert sum(sql == _READ_NODE_ROWS for sql, _params in graph.calls) == 1
 
 
 def test_claim_is_owner_locked_bounded_and_uses_fencing_token():
