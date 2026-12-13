@@ -9,6 +9,7 @@ from nebula.founder_graph import Asset, EgressPolicy, Idea, NodeType
 from nebula.founder_graph_neo4j_codec import node_properties
 from nebula.founder_graph_postgres_index import (
     GraphIndexInvalidRequest,
+    GraphIndexUnavailable,
     IndexDocument,
     IndexLease,
     PostgresGraphIndexPort,
@@ -16,6 +17,8 @@ from nebula.founder_graph_postgres_index import (
     _CLAIM_QUEUE,
     _EXISTING_DOCUMENT,
     _LEASED_ITEM,
+    _LOCK_SOURCE_GENERATION,
+    _SOURCE_GENERATION,
     _UPSERT_DOCUMENT,
 )
 from nebula.founder_graph_postgres_mcp_read import _FETCH_FAMILY
@@ -307,15 +310,28 @@ def test_invalid_or_missing_document_inputs_fail_closed_without_text_fallback():
         port.prepare_index_document("x" * 201)
 
 
+def test_clearly_private_record_exits_before_snapshot_hydration():
+    private = Idea(
+        owner_id=OWNER, id="idea-private-fast-path", title="private title",
+        egress_policy=EgressPolicy.LOCAL_ONLY,
+    )
+    graph, _cursor, port = _port((private,))
+
+    assert port.prepare_index_document(private.id).document is None
+    assert not any(sql == _READ_NODE_ROWS for sql, _params in graph.calls)
+    _assert_no_neighborhood_reads(graph)
+
+
 def test_claim_is_owner_locked_bounded_and_uses_fencing_token():
-    cursor = FakeCursor([[], [("read committed",)], [(OWNER, "idea-one", "a" * 32, 1)]])
+    cursor = FakeCursor([[], [("read committed",)], [(7,)], [(OWNER, "idea-one", "a" * 32, 1)]])
     graph = GraphFixture(())
     port = PostgresGraphIndexPort(cursor, graph.fetch, owner_id=OWNER)
 
     leases = port.claim_ready(lease_token="a" * 32, limit=20)
 
-    assert leases == (IndexLease(OWNER, "idea-one", "a" * 32, 1),)
+    assert leases == (IndexLease(OWNER, "idea-one", "a" * 32, 1, 7),)
     assert cursor.calls[0][0].startswith("SELECT pg_advisory_xact_lock")
+    assert cursor.calls[2][0] == _SOURCE_GENERATION
     claim_sql = next(sql for sql, _params in cursor.calls if sql == _CLAIM_QUEUE)
     assert "FOR UPDATE SKIP LOCKED" in claim_sql
     assert dict(cursor.calls[-1][1])["limit"] == 20
@@ -323,12 +339,12 @@ def test_claim_is_owner_locked_bounded_and_uses_fencing_token():
 
 
 def test_claim_specific_node_filters_before_limit_and_requires_single_item():
-    cursor = FakeCursor([[], [("read committed",)], [(OWNER, "idea-target", "b" * 32, 1)]])
+    cursor = FakeCursor([[], [("read committed",)], [(3,)], [(OWNER, "idea-target", "b" * 32, 1)]])
     port = PostgresGraphIndexPort(cursor, GraphFixture(()).fetch, owner_id=OWNER)
 
     leases = port.claim_ready(lease_token="b" * 32, limit=1, node_id="idea-target")
 
-    assert leases == (IndexLease(OWNER, "idea-target", "b" * 32, 1),)
+    assert leases == (IndexLease(OWNER, "idea-target", "b" * 32, 1, 3),)
     claim_sql, params = next((sql, params) for sql, params in cursor.calls if sql == _CLAIM_QUEUE)
     assert claim_sql.index("node_id=%(node_id)s") < claim_sql.index("LIMIT %(limit)s")
     assert dict(params)["node_id"] == "idea-target"
@@ -339,16 +355,30 @@ def test_claim_specific_node_filters_before_limit_and_requires_single_item():
         port.claim_ready(lease_token="c" * 32, limit=1, node_id=" idea-target ")
 
 
+@pytest.mark.parametrize("generation_rows", [[], [(None,)], [("1",)], [(-1,)]])
+def test_claim_rejects_missing_or_invalid_source_generation(generation_rows):
+    cursor = FakeCursor([[], [("read committed",)], generation_rows])
+    port = PostgresGraphIndexPort(cursor, GraphFixture(()).fetch, owner_id=OWNER)
+
+    with pytest.raises(GraphIndexUnavailable):
+        port.claim_ready(lease_token="c" * 32, limit=1)
+
+
 def test_finish_requires_live_fence_and_upserts_within_the_owner_transaction():
-    lease = IndexLease(OWNER, "idea-index", "b" * 32, 1)
+    lease = IndexLease(OWNER, "idea-index", "b" * 32, 1, 9)
     document = IndexDocument(
         OWNER, "runtime:idea-index", "idea-index", "idea", "safe title",
         sha256(b"safe title").hexdigest(),
     )
-    cursor = FakeCursor([[], [("read committed",)], [(OWNER, lease.node_id, lease.lease_token)], [(lease.node_id,)]])
+    cursor = FakeCursor([
+        [], [("read committed",)], [(OWNER, lease.node_id, lease.lease_token)],
+        [(lease.source_generation,)], [(lease.node_id,)],
+    ])
     graph = GraphFixture(())
     port = PostgresGraphIndexPort(cursor, graph.fetch, owner_id=OWNER)
-    port.prepare_index_document = lambda _node_id: type("Preparation", (), {"document": document})()
+    port.prepare_index_document = lambda _node_id: (_ for _ in ()).throw(
+        AssertionError("stable generation must not hydrate under the owner lock")
+    )
     port._existing_document_matches = lambda _expected: False
     vector = [0.125] * 1024
 
@@ -360,30 +390,35 @@ def test_finish_requires_live_fence_and_upserts_within_the_owner_transaction():
     assert upsert_params["search_text"] == "safe title"
     assert len(upsert_params["embedding"].strip("[]").split(",")) == 1024
     assert cursor.calls[0][0].startswith("SELECT pg_advisory_xact_lock")
+    assert any(sql == _LOCK_SOURCE_GENERATION for sql, _ in cursor.calls)
     assert any(sql.strip().startswith("DELETE FROM nebula_graph.search_index_queue") for sql, _ in cursor.calls)
 
 
 @pytest.mark.parametrize("attempts,expected_outcome", [(1, "requeued"), (5, "failed")])
-def test_finish_revalidates_hash_and_lease_fence_before_any_index_upsert(attempts, expected_outcome):
-    lease = IndexLease(OWNER, "idea-index", "d" * 32, attempts)
+def test_finish_requeues_changed_generation_before_any_index_upsert(attempts, expected_outcome):
+    lease = IndexLease(OWNER, "idea-index", "d" * 32, attempts, 5)
     expected = IndexDocument(OWNER, "runtime:idea-index", "idea-index", "idea", "old text",
                              sha256(b"old text").hexdigest())
-    changed = IndexDocument(OWNER, "runtime:idea-index", "idea-index", "idea", "new text",
-                            sha256(b"new text").hexdigest())
-    cursor = FakeCursor([[], [("read committed",)], [(OWNER, lease.node_id, lease.lease_token)], [(lease.node_id,)]])
+    cursor = FakeCursor([
+        [], [("read committed",)], [(OWNER, lease.node_id, lease.lease_token)],
+        [(lease.source_generation + 1,)], [(lease.node_id,)],
+    ])
     graph = GraphFixture(())
     port = PostgresGraphIndexPort(cursor, graph.fetch, owner_id=OWNER)
-    port.prepare_index_document = lambda _node_id: type("Preparation", (), {"document": changed})()
+    port.prepare_index_document = lambda _node_id: (_ for _ in ()).throw(
+        AssertionError("source generation mismatch must not hydrate under the owner lock")
+    )
 
     outcome = port.finish_item(lease, expected=expected, embedding=[0.25] * 1024)
 
     assert outcome == expected_outcome
     assert not any("INSERT INTO nebula_graph.search_documents" in sql for sql, _ in cursor.calls)
     assert any("source_changed" in sql for sql, _ in cursor.calls)
+    assert any(sql == _LOCK_SOURCE_GENERATION for sql, _ in cursor.calls)
 
 
 def test_finish_with_lost_lease_is_fenced_before_source_or_index_reads():
-    lease = IndexLease(OWNER, "idea-index", "e" * 32, 1)
+    lease = IndexLease(OWNER, "idea-index", "e" * 32, 1, 0)
     cursor = FakeCursor([[], [("read committed",)], []])
     graph = GraphFixture(())
     port = PostgresGraphIndexPort(cursor, graph.fetch, owner_id=OWNER)
@@ -396,7 +431,7 @@ def test_finish_with_lost_lease_is_fenced_before_source_or_index_reads():
 
 
 def test_invalid_vectors_do_not_reach_postgres():
-    lease = IndexLease(OWNER, "idea-index", "c" * 32, 1)
+    lease = IndexLease(OWNER, "idea-index", "c" * 32, 1, 0)
     cursor = FakeCursor()
     graph = GraphFixture(())
     port = PostgresGraphIndexPort(cursor, graph.fetch, owner_id=OWNER)

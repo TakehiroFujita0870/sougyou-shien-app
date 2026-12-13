@@ -73,6 +73,7 @@ class IndexLease:
     node_id: str
     lease_token: str
     attempts: int
+    source_generation: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +84,14 @@ class IndexBackfillPage:
 
 _LOCK_OWNER = "SELECT pg_advisory_xact_lock(hashtextextended(%(lock_key)s, 0))"
 _TRANSACTION_ISOLATION = "SHOW transaction_isolation"
+_SOURCE_GENERATION = """
+SELECT generation
+FROM nebula_graph.search_source_generation
+WHERE owner_id=%(owner_id)s
+"""
+_LOCK_SOURCE_GENERATION = """
+SELECT nebula_graph.lock_search_source_generation(%(owner_id)s) AS generation
+"""
 _EXPIRE_EXHAUSTED = """
 UPDATE nebula_graph.search_index_queue
 SET status='failed', lease_token=NULL, lease_until=NULL,
@@ -273,6 +282,13 @@ class PostgresGraphIndexPort:
             raise GraphIndexInvalidRequest()
         self._ensure_write_transaction()
         try:
+            self._cursor.execute(_SOURCE_GENERATION, {"owner_id": self.owner_id})
+            generation_rows = self._cursor.fetchall()
+            if len(generation_rows) != 1:
+                raise GraphIndexUnavailable()
+            source_generation = _value(generation_rows[0], 0, "generation")
+            if type(source_generation) is not int or source_generation < 0:
+                raise GraphIndexUnavailable()
             self._cursor.execute(_EXPIRE_EXHAUSTED, {
                 "owner_id": self.owner_id,
                 "max_attempts": MAX_QUEUE_ATTEMPTS,
@@ -299,7 +315,9 @@ class PostgresGraphIndexPort:
                 or not 1 <= item["attempts"] <= MAX_QUEUE_ATTEMPTS
             ):
                 raise GraphIndexUnavailable()
-            leases.append(IndexLease(self.owner_id, item["node_id"], lease_token, item["attempts"]))
+            leases.append(IndexLease(
+                self.owner_id, item["node_id"], lease_token, item["attempts"], source_generation,
+            ))
         if len(leases) > limit:
             raise GraphIndexUnavailable()
         return tuple(leases)
@@ -314,6 +332,11 @@ class PostgresGraphIndexPort:
         identifier = node_id.strip()
         try:
             view = self._search._fetcher.fetch(identifier, owner_id=self.owner_id)
+            if (
+                view.node_type == NodeType.RELATION_ASSERTION.value
+                or McpReadSurface._project_view(view) is None
+            ):
+                return IndexPreparation(None, False)
             rows = tuple(self._fetch_rows(_READ_NODE_ROWS, {
                 "owner_id": self.owner_id,
                 "node_ids": [identifier],
@@ -414,7 +437,7 @@ class PostgresGraphIndexPort:
         expected: IndexDocument | None,
         embedding: Sequence[float] | None,
     ) -> str:
-        """Revalidate after inference, then atomically upsert and acknowledge."""
+        """Compare source generation after inference, then atomically upsert and acknowledge."""
         self._validate_lease(lease)
         if expected is not None:
             self._validate_document(expected, lease.node_id)
@@ -439,25 +462,29 @@ class PostgresGraphIndexPort:
         ):
             return "fenced"
 
-        current = self.prepare_index_document(lease.node_id).document
-        if expected is None:
-            if current is not None:
-                return self._requeue_changed(lease)
-            self._delete_document(lease.node_id)
-            self._ack(lease)
-            return "removed"
-        if current is None:
-            self._delete_document(lease.node_id)
-            self._ack(lease)
-            return "removed"
-        if current != expected:
+        try:
+            self._cursor.execute(_LOCK_SOURCE_GENERATION, {"owner_id": self.owner_id})
+            generation_rows = self._cursor.fetchall()
+        except Exception:
+            raise GraphIndexUnavailable() from None
+        if len(generation_rows) != 1:
+            raise GraphIndexUnavailable()
+        current_generation = _value(generation_rows[0], 0, "generation")
+        if type(current_generation) is not int or current_generation < 0:
+            raise GraphIndexUnavailable()
+        if current_generation != lease.source_generation:
             return self._requeue_changed(lease)
+
+        if expected is None:
+            self._delete_document(lease.node_id)
+            self._ack(lease)
+            return "removed"
         if vector is None:
-            if self._existing_document_matches(current):
+            if self._existing_document_matches(expected):
                 self._ack(lease)
                 return "unchanged"
             return self._requeue_changed(lease)
-        self._upsert_document(current, vector)
+        self._upsert_document(expected, vector)
         self._ack(lease)
         return "indexed"
 
@@ -563,6 +590,7 @@ class PostgresGraphIndexPort:
             or lease.node_id != lease.node_id.strip() or len(lease.node_id) > MAX_NODE_ID_LENGTH
             or not isinstance(lease.lease_token, str) or not _LEASE_TOKEN.fullmatch(lease.lease_token)
             or type(lease.attempts) is not int or not 1 <= lease.attempts <= MAX_QUEUE_ATTEMPTS
+            or type(lease.source_generation) is not int or lease.source_generation < 0
         ):
             raise GraphIndexInvalidRequest()
 
