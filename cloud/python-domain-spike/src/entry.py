@@ -5,8 +5,9 @@ from asset_routes import request_method, route_asset_request
 from backup_routes import route_backup_request
 from idea_routes import route_idea_request
 from index_routes import route_index_request
+from index_runtime import IndexRunResult
 from mcp_routes import route_mcp_request
-from maintenance_runtime import run_scheduled_maintenance
+from maintenance_runtime import INFERENCE_SCOPE, _index_counts, run_scheduled_maintenance
 from nebula.founder_graph import Asset, AssetKind
 from nebula.founder_graph_mcp import McpReadSurface
 from nebula.founder_graph_mcp_write import McpWriteSurface
@@ -21,6 +22,28 @@ from nebula.local_record_lifecycle import read_local_deleted_records
 from workers import Request, Response, WorkerEntrypoint
 
 OWNER_ID = database.OWNER_ID
+_INDEX_CRON = "*/15 * * * *"
+_DAILY_CRON = "0 1 * * *"
+
+
+def _usable_scheduled_env(value):
+    try:
+        for name in ("HYPERDRIVE", "HYPERDRIVE_WRITE"):
+            binding = getattr(value, name, None)
+            if binding is None or any(getattr(binding, field, None) is None for field in (
+                "host", "port", "user", "password", "database",
+            )):
+                return False
+        if getattr(value, "SEARCH_INFERENCE_SCOPE", None) == INFERENCE_SCOPE:
+            return callable(getattr(getattr(value, "AI", None), "run", None))
+        return True
+    except Exception:
+        return False
+
+
+def _raise_scheduled_failure(status, **counts):
+    print("scheduled_maintenance", {"status": status, **counts})
+    raise RuntimeError("scheduled maintenance failed") from None
 
 
 class SyntheticWritePort:
@@ -48,7 +71,85 @@ class SyntheticReadPort:
 
 class Default(WorkerEntrypoint):
     async def scheduled(self, controller, env, ctx):
-        await run_scheduled_maintenance(env, controller.cron)
+        try:
+            cron = str(controller.cron)
+        except Exception:
+            cron = None
+        if cron not in {_INDEX_CRON, _DAILY_CRON}:
+            _raise_scheduled_failure("invalid")
+
+        try:
+            worker_env = getattr(self, "env", None)
+        except Exception:
+            worker_env = None
+        if not _usable_scheduled_env(worker_env):
+            worker_env = env
+
+        try:
+            result = await run_scheduled_maintenance(worker_env, cron)
+        except Exception:
+            _raise_scheduled_failure("failed")
+
+        if cron == _INDEX_CRON:
+            if isinstance(result, dict) and result.get("status") == "disabled":
+                _raise_scheduled_failure("disabled")
+            if not isinstance(result, IndexRunResult):
+                _raise_scheduled_failure("invalid")
+            counts = _index_counts(result, 1)
+            if counts is None:
+                _raise_scheduled_failure("invalid")
+            summary = {
+                "claimed": counts["claimed"],
+                "completed": counts["succeeded"],
+                "requeued": counts["requeued"],
+                "failed": counts["failed"],
+            }
+            status = counts["status"]
+            if status != "ok" or result.failed:
+                _raise_scheduled_failure(status, **summary)
+            print("scheduled_maintenance", {"status": status, **summary})
+            return
+
+        if not isinstance(result, dict):
+            _raise_scheduled_failure("invalid")
+        index = result.get("index")
+        graph = result.get("graph")
+        if not isinstance(index, dict) or not isinstance(graph, dict):
+            _raise_scheduled_failure("invalid")
+        status, index_status, graph_status = (
+            result.get("status"), index.get("status"), graph.get("status"),
+        )
+        if status == "disabled":
+            _raise_scheduled_failure("disabled")
+        if not isinstance(status, str) or status not in {"ok", "partial"}:
+            status = "invalid"
+        if not isinstance(index_status, str) or index_status not in {"ok", "partial", "skipped", "unavailable", "disabled"}:
+            index_status = "invalid"
+        if not isinstance(graph_status, str) or graph_status not in {"ok", "partial", "unavailable"}:
+            graph_status = "invalid"
+        counts = (
+            index.get("claimed"), index.get("succeeded"), index.get("requeued"),
+            index.get("failed"), graph.get("succeeded"), graph.get("failed"),
+        )
+        if any(type(count) is not int or not 0 <= count <= 20 for count in counts):
+            _raise_scheduled_failure("invalid")
+        index_claimed, index_succeeded, index_requeued, index_failed, graph_succeeded, graph_failed = counts
+        log_counts = {
+            "index_claimed": index_claimed, "index_succeeded": index_succeeded,
+            "index_requeued": index_requeued, "graph_succeeded": graph_succeeded,
+            "graph_failed": graph_failed,
+        }
+        failed = (
+            status != "ok" or index_status not in {"ok", "skipped"}
+            or graph_status != "ok" or index_failed or graph_failed
+        )
+        if failed and status == "ok":
+            status = "partial"
+        if status != "ok":
+            _raise_scheduled_failure(status, index_status=index_status, graph_status=graph_status, **log_counts)
+        print("scheduled_maintenance", {
+            "status": status, "index_status": index_status, "graph_status": graph_status, **log_counts,
+        })
 
     async def fetch(self, request):
         if not isinstance(request, Request):
