@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-12T03:30:58Z",
-  "baseline_main": "0bcad87473e1",
+  "updated_at": "2026-12-13T03:03:05Z",
+  "baseline_main": "34bfde3eb94e",
   "items": [
     {
       "id": "cloud_immediate_index", "title": "新規保存直後の検索反映", "scope": "committed-mcp-write-targeted-search-index",
@@ -10,9 +10,9 @@
     },
     {
       "id": "cloud_database_connection", "title": "共有クラウド保存先の接続障害", "scope": "shared-supabase-project-dataplane-connection",
-      "implementation": "implemented", "verification": "failed", "delivery": "main", "runtime": "active", "next_action": "repair",
-      "note": "対象プロジェクトの実画面はUnhealthy/Database not usableで、管理APIのSELECT 1も接続timeout、内部healthも503。初期索引の追加実行と試験書込は停止した。原因は未確定で、接続プール枯渇や無料枠超過と断定しない。学習アプリと共用のため、プロジェクト再起動等の影響ある操作は未実施。",
-      "evidence": [{"recorded_at": "2026-12-12T03:30:58Z", "scope": "shared-supabase-project-dataplane-connection", "result": "failed", "reference": "公式MCPのSQL接続timeoutと内部health503、本人の既存ブラウザーで対象projectのUnhealthy/Database not usableを確認。get_projectはACTIVE_HEALTHY、health issuesは空を返し、実接続結果と不一致。Hyperdrive読取/書込の接続上限はいずれも5でcache無効。設定変更、有料化、原本変更、共有先アプリの操作はしていない。"}]
+      "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "active", "next_action": "verify",
+      "note": "管理APIからSQL接続が復旧。Postgresは12月12日13:15 JSTに正常停止を経ない再起動から回復した記録があるが、実行主体・停止原因は未確定。この調査では再起動・設定変更・追加索引実行・試験書込はしていない。障害前のNebula writerと復旧後のPostgRESTにstatement timeoutを確認。再帰探索の計算量上限と索引確定中の所有者ロックにコード上の負荷リスクがあるが、障害原因とは断定しない。通常MCP経由の復旧確認と索引完了は未了。",
+      "evidence": [{"recorded_at": "2026-12-12T03:30:58Z", "scope": "shared-supabase-project-dataplane-connection", "result": "failed", "reference": "公式MCPのSQL接続timeoutと内部health503、本人の既存ブラウザーで対象projectのUnhealthy/Database not usableを確認。get_projectはACTIVE_HEALTHY、health issuesは空を返し、実接続結果と不一致。Hyperdrive読取/書込の接続上限はいずれも5でcache無効。設定変更、有料化、原本変更、共有先アプリの操作はしていない。"}, {"recorded_at": "2026-12-13T03:03:05Z", "scope": "shared-supabase-project-dataplane-connection", "result": "partial", "reference": "公式SQLが成功しpostmaster_start=2026-12-12T04:15:21Zを確認。公式Logsで12月12日12:14:30 JSTのnebula_graph_writer/57014、13:15:21の中断・異常停止後回復、13:15:34の接続受付、13:34:12のauthenticator/57014を確認。現在の接続5・Lock待ち0。pg_stat_statementsは再起動時刻にリセットされ障害前の原因証明には使えない。OOMや接続枯渇を示す直接ログは取得できていない。コードと現行view/indexを読み取り照合したが、負荷再現や実データ変更は未実施。"}]
     },
     {
       "id": "cloud_graph_admin", "title": "クラウド保存先のグラフ監査と整理", "scope": "owner-postgres-graph-administration",
