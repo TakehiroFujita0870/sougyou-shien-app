@@ -6,6 +6,7 @@ between database transactions without holding a connection open.
 """
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -69,36 +70,69 @@ select * from nebula_graph.search_candidates(
 )
 """
 _READ_NODE_ROWS = """
-select n.element_id, n.record
-from nebula_graph.read_nodes n
-where n.record->'properties'->>'owner_id' = %(owner_id)s
-  and n.record->'properties'->>'id' = any(%(node_ids)s::text[])
-order by n.record->'properties'->>'id', n.element_id
+with target as materialized (
+  select b.element_id, b.record->'properties'->>'id' as node_id
+  from nebula_graph.base_nodes b
+  where b.record->'properties'->>'owner_id' = %(owner_id)s
+    and b.record->'properties'->>'id' = any(%(node_ids)s::text[])
+  order by b.record->'properties'->>'id', b.element_id
+  limit %(row_limit)s
+)
+select current.element_id, current.record
+from target
+join nebula_graph.read_nodes current on current.element_id = target.element_id
+order by target.node_id, current.element_id
 limit %(row_limit)s
 """
 _READ_NODE_FAMILIES = """
-with recursive target as (
-  select element_id, record
-  from nebula_graph.read_nodes
-  where record->'properties'->>'owner_id' = %(owner_id)s
-    and record->'properties'->>'id' = any(%(node_ids)s::text[])
-    and record->'properties'->>'node_type' in ('idea', 'asset', 'person')
-  order by element_id
-), family(element_id, record, path, depth) as (
-  select element_id, record, array[element_id]::text[], 0 from target
-  union all
-  select next.element_id, next.record, family.path || next.element_id, family.depth + 1
+with recursive target as materialized (
+  select distinct b.element_id
+  from nebula_graph.base_nodes b
+  where b.record->'properties'->>'owner_id' = %(owner_id)s
+    and b.record->'properties'->>'id' = any(%(node_ids)s::text[])
+    and b.record->'properties'->>'node_type' in ('idea', 'asset', 'person')
+  order by b.element_id
+  limit %(row_limit)s
+), family(element_id) as (
+  select element_id from target
+  union
+  select neighbors.element_id
   from family
-  cross join lateral (select family.record->'properties' p) current_node
-  join nebula_graph.read_nodes next
-    on next.record->'properties'->>'owner_id' = %(owner_id)s
-   and next.record->'properties'->>'node_type' = current_node.p->>'node_type'
-   and (next.record->'properties'->>'id' = current_node.p->>'supersedes_id'
-        or next.record->'properties'->>'supersedes_id' = current_node.p->>'id')
-  where family.depth < %(max_depth)s
-    and not next.element_id = any(family.path)
+  join nebula_graph.read_nodes current on current.element_id = family.element_id
+  cross join lateral (select current.record->'properties' as p) current_node
+  cross join lateral (
+    select previous_current.element_id
+    from nebula_graph.base_nodes previous_base
+    join nebula_graph.read_nodes previous_current
+      on previous_current.element_id = previous_base.element_id
+    where current_node.p->>'owner_id' = %(owner_id)s
+      and current_node.p->>'node_type' in ('idea', 'asset', 'person')
+      and previous_base.record->'properties'->>'owner_id' = %(owner_id)s
+      and previous_base.record->'properties'->>'node_type' = current_node.p->>'node_type'
+      and previous_base.record->'properties'->>'id' = current_node.p->>'supersedes_id'
+      and previous_current.record->'properties'->>'owner_id' = %(owner_id)s
+      and previous_current.record->'properties'->>'node_type' = current_node.p->>'node_type'
+    union
+    select next_current.element_id
+    from nebula_graph.base_nodes next_base
+    join nebula_graph.read_nodes next_current
+      on next_current.element_id = next_base.element_id
+    where current_node.p->>'owner_id' = %(owner_id)s
+      and current_node.p->>'node_type' in ('idea', 'asset', 'person')
+      and next_base.record->'properties'->>'owner_id' = %(owner_id)s
+      and next_base.record->'properties'->>'node_type' = current_node.p->>'node_type'
+      and next_current.record->'properties'->>'owner_id' = %(owner_id)s
+      and next_current.record->'properties'->>'node_type' = current_node.p->>'node_type'
+      and next_current.record->'properties'->>'supersedes_id' = current_node.p->>'id'
+  ) neighbors
+), family_ids as materialized (
+  select element_id from family limit %(row_limit)s
 )
-select element_id, record, depth from family order by element_id limit %(row_limit)s
+select current.element_id, current.record, 0 as depth
+from family_ids
+join nebula_graph.read_nodes current on current.element_id = family_ids.element_id
+order by family_ids.element_id
+limit %(row_limit)s
 """
 _READ_ASSERTION_FAMILIES = """
 select n.element_id, n.record
@@ -111,17 +145,32 @@ order by n.record->'properties'->>'assertion_family_id',
 limit %(row_limit)s
 """
 _READ_NEIGHBORHOOD_EDGES = """
-select r.element_id as edge_element_id, r.source_element_id, r.target_element_id,
-       r.record as edge_record,
+with target_nodes as materialized (
+  select distinct b.element_id
+  from nebula_graph.base_nodes b
+  where b.record->'properties'->>'owner_id' = %(owner_id)s
+    and b.record->'properties'->>'id' = any(%(node_ids)s::text[])
+), candidate_edge_ids as materialized (
+  select edge.element_id
+  from target_nodes selected
+  join nebula_graph.read_relationships edge on edge.source_element_id = selected.element_id
+  union
+  select edge.element_id
+  from target_nodes selected
+  join nebula_graph.read_relationships edge on edge.target_element_id = selected.element_id
+)
+select edge.element_id as edge_element_id, edge.source_element_id,
+       edge.target_element_id, edge.record as edge_record,
        source.record as source_record, target.record as target_record
-from nebula_graph.read_relationships r
-join nebula_graph.read_nodes source on source.element_id = r.source_element_id
-join nebula_graph.read_nodes target on target.element_id = r.target_element_id
+from candidate_edge_ids candidate
+join nebula_graph.read_relationships edge
+  on edge.element_id = candidate.element_id
+join nebula_graph.read_nodes source on source.element_id = edge.source_element_id
+join nebula_graph.read_nodes target on target.element_id = edge.target_element_id
 where source.record->'properties'->>'owner_id' = %(owner_id)s
   and target.record->'properties'->>'owner_id' = %(owner_id)s
-  and (source.record->'properties'->>'id' = any(%(node_ids)s::text[])
-       or target.record->'properties'->>'id' = any(%(node_ids)s::text[]))
-order by r.element_id limit %(row_limit)s
+order by edge.element_id
+limit %(row_limit)s
 """
 
 _MAX_SEEDS = 50
@@ -138,6 +187,7 @@ _EMBEDDING_DIMENSIONS = 1024
 _SEARCHABLE_EDGE_TYPES = frozenset(item.value for item in RelationType)
 _ASSERTION_EDGE_TYPES = frozenset(item.value for item in RelationAssertionEdgeType)
 _STRUCTURAL_EDGE_TYPES = _ASSERTION_EDGE_TYPES | _INTERNAL_GRAPH_EDGES
+_FAMILY_NODE_TYPES = frozenset({NodeType.IDEA.value, NodeType.ASSET.value, NodeType.PERSON.value})
 
 
 class SearchModels(Protocol):
@@ -230,6 +280,71 @@ def _record(value: Any, *, expected_type: str, element_id: Any) -> _Record:
 
 def _record_from_row(row: Mapping[str, Any]) -> _Record:
     return _record(row.get("record"), expected_type="node", element_id=row.get("element_id"))
+
+
+def _validate_revision_family_depth(
+    records: Sequence[_Record], seed_ids: Sequence[str], owner: str,
+) -> None:
+    """Preserve the family depth bound after SQL deduplicates reachable nodes."""
+    by_id: dict[str, _Record] = {}
+    for record in records:
+        if record.owner_id != owner or not record.id or record.node_type not in _FAMILY_NODE_TYPES:
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        prior = by_id.get(record.id)
+        if prior is not None and (prior.element_id != record.element_id or prior.envelope != record.envelope):
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        by_id[record.id] = record
+
+    adjacency = {node_id: set() for node_id in by_id}
+    for node_id, record in by_id.items():
+        supersedes_id = record.properties.get("supersedes_id")
+        if supersedes_id is None:
+            continue
+        if not isinstance(supersedes_id, str) or not supersedes_id:
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        superseded = by_id.get(supersedes_id)
+        if superseded is None or superseded.node_type != record.node_type:
+            continue
+        adjacency[node_id].add(supersedes_id)
+        adjacency[supersedes_id].add(node_id)
+
+    # A valid revision family is a forest. Reject malformed cycles before using
+    # shortest paths to enforce the old per-seed depth bound.
+    component_seen: set[str] = set()
+    for start in adjacency:
+        if start in component_seen:
+            continue
+        parents = {start: None}
+        pending = deque((start,))
+        component_seen.add(start)
+        while pending:
+            current_id = pending.popleft()
+            for neighbor_id in adjacency[current_id]:
+                if neighbor_id == parents[current_id]:
+                    continue
+                if neighbor_id in parents:
+                    raise GraphReadNotFoundError(_NOT_FOUND)
+                parents[neighbor_id] = current_id
+                component_seen.add(neighbor_id)
+                pending.append(neighbor_id)
+
+    for seed_id in dict.fromkeys(seed_ids):
+        if seed_id not in by_id:
+            continue
+        distances = {seed_id: 0}
+        pending = deque((seed_id,))
+        while pending:
+            current_id = pending.popleft()
+            next_depth = distances[current_id] + 1
+            for neighbor_id in adjacency[current_id]:
+                if neighbor_id in distances:
+                    continue
+                if next_depth >= _MAX_FAMILY_DEPTH:
+                    raise GraphReadUnavailableError(
+                        "Postgres graph search exceeded its revision-family bound"
+                    )
+                distances[neighbor_id] = next_depth
+                pending.append(neighbor_id)
 
 
 def _node_row(record: _Record) -> dict[str, Any]:
@@ -706,12 +821,13 @@ class PostgresGraphSearchPort:
                 "row_limit": _MAX_FAMILY_ROWS + 1,
             })
             if len(rows) > _MAX_FAMILY_ROWS or any(
-                type(row.get("depth")) is not int or row["depth"] >= _MAX_FAMILY_DEPTH
-                for row in rows
+                type(row.get("depth")) is not int or row["depth"] != 0 for row in rows
             ):
                 raise GraphReadUnavailableError("Postgres graph search exceeded its revision-family bound")
-            for row in rows:
-                add_record(_record_from_row(row))
+            family_records = tuple(_record_from_row(row) for row in rows)
+            _validate_revision_family_depth(family_records, ids, owner)
+            for record in family_records:
+                add_record(record)
 
         def load_edges(node_ids: Sequence[str]) -> tuple[Mapping[str, Any], ...]:
             ids = tuple(dict.fromkeys(item for item in node_ids if isinstance(item, str) and item))

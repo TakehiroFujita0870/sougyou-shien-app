@@ -15,6 +15,7 @@ from nebula.founder_graph import (
     Status,
 )
 from nebula.founder_graph_neo4j_codec import node_properties
+from nebula.founder_graph_postgres_mcp_read import _MAX_FAMILY_DEPTH, _MAX_FAMILY_ROWS
 from nebula.founder_graph_postgres_search import (
     PostgresGraphSearchPort,
     _FETCH_FAMILY,
@@ -23,6 +24,8 @@ from nebula.founder_graph_postgres_search import (
     _READ_NODE_FAMILIES,
     _READ_NODE_ROWS,
     _SEARCH_CANDIDATES,
+    _record_from_row,
+    _validate_revision_family_depth,
     public_search_hash,
     public_search_text,
 )
@@ -305,3 +308,99 @@ def test_sync_search_rejects_wrong_owner_and_malformed_query_before_model_or_dat
     assert models.embed_calls == []
     assert models.rerank_calls == []
     assert database_calls == []
+
+
+def test_search_hydration_uses_indexed_stable_id_lookups_and_deduplicated_edge_ids() -> None:
+    node_sql = " ".join(_READ_NODE_ROWS.split()).lower()
+    family_sql = " ".join(_READ_NODE_FAMILIES.split()).lower()
+    edge_sql = " ".join(_READ_NEIGHBORHOOD_EDGES.split()).lower()
+
+    assert "from nebula_graph.base_nodes b" in node_sql
+    assert "b.record->'properties'->>'owner_id' = %(owner_id)s" in node_sql
+    assert "b.record->'properties'->>'id' = any(%(node_ids)s::text[])" in node_sql
+    assert "join nebula_graph.read_nodes current on current.element_id = target.element_id" in node_sql
+
+    assert "family(element_id) as" in family_sql
+    assert "union all" not in family_sql
+    assert "family_ids as materialized" in family_sql
+    assert "select element_id from family limit %(row_limit)s" in family_sql
+    assert "('idea', 'asset', 'person')" in family_sql
+    assert "family.path" not in family_sql
+
+    candidate_ids_sql = edge_sql.split("candidate_edge_ids as", 1)[1].split(") select", 1)[0]
+    assert candidate_ids_sql.count("join nebula_graph.read_relationships edge") == 2
+    assert candidate_ids_sql.count("union") == 1
+    assert "source.record as source_record" not in candidate_ids_sql
+    assert "target.record as target_record" not in candidate_ids_sql
+    assert edge_sql.count("join nebula_graph.read_nodes source") == 1
+    assert edge_sql.count("join nebula_graph.read_nodes target") == 1
+    assert edge_sql.index("where source.record->'properties'->>'owner_id'") < edge_sql.index(
+        "order by edge.element_id"
+    )
+    assert edge_sql.index("order by edge.element_id") < edge_sql.rindex("limit %(row_limit)s")
+
+
+def test_family_hydration_deduplicates_seed_ids_before_recursive_expansion() -> None:
+    node = _nodes()[0]
+    tx = _SyntheticTransaction((node,), (), node.id)
+    candidate = tx.candidate_rows[0]
+    view = tx.port._fetcher.fetch(node.id, owner_id=OWNER)
+
+    tx.port._hydrate_snapshot(((candidate, view), (candidate, view)), OWNER)
+
+    family_calls = [params for sql, params in tx.calls if sql == _READ_NODE_FAMILIES]
+    assert family_calls
+    assert all(params["node_ids"] == list(dict.fromkeys(params["node_ids"])) for params in family_calls)
+    assert all(params["row_limit"] == _MAX_FAMILY_ROWS + 1 for params in family_calls)
+
+
+def _family_records(size: int, *, cycle: bool = False):
+    records = []
+    for index in range(size):
+        supersedes_id = None
+        if cycle and size > 1:
+            supersedes_id = f"family-{(index + 1) % size}"
+        elif index:
+            supersedes_id = f"family-{index - 1}"
+        node = Idea(
+            owner_id=OWNER,
+            id=f"family-{index}",
+            title=f"Family revision {index}",
+            revision=index,
+            supersedes_id=supersedes_id,
+            egress_policy=EgressPolicy.SHAREABLE,
+        )
+        records.append(_record_from_row(_stored_node(node)))
+    return tuple(records)
+
+
+def test_unique_family_nodes_still_enforce_depth_from_each_seed() -> None:
+    records = _family_records(_MAX_FAMILY_DEPTH + 1)
+
+    with pytest.raises(GraphReadUnavailableError):
+        _validate_revision_family_depth(
+            records,
+            [records[0].id, records[-1].id],
+            OWNER,
+        )
+
+
+def test_wide_independent_revision_families_do_not_share_depth() -> None:
+    records = tuple(
+        _record_from_row(_stored_node(Idea(
+            owner_id=OWNER,
+            id=f"independent-{index}",
+            title=f"Independent idea {index}",
+            egress_policy=EgressPolicy.SHAREABLE,
+        )))
+        for index in range(_MAX_FAMILY_DEPTH + 1)
+    )
+
+    _validate_revision_family_depth(records, [record.id for record in records], OWNER)
+
+
+def test_cyclic_revision_family_fails_closed_after_unique_expansion() -> None:
+    records = _family_records(3, cycle=True)
+
+    with pytest.raises(GraphReadNotFoundError):
+        _validate_revision_family_depth(records, [records[0].id], OWNER)

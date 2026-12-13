@@ -173,6 +173,19 @@ try {
     if (/%\([a-z_]+\)s/.test(compiled)) throw new Error('unknown bound parameter in ' + name);
     readRows(`SET ROLE nebula_graph_reader; SELECT count(*) FROM (${compiled}) AS search_query_check; RESET ROLE;`);
   }
+  currentCheck = 'overlapping revision families';
+  const sibling = nodeRecord(['archive:search-v2','search-v2','owner-mvp','Revised idea']);
+  sibling.properties.supersedes_id = 'search-seed';
+  sql(`INSERT INTO nebula_graph.nodes(element_id,import_chunk_id,raw_line)
+    VALUES(${quote(sibling.elementId)},'nodes-990001',${quote(JSON.stringify(sibling.record))});`);
+  let family = queries.get('_READ_NODE_FAMILIES');
+  for (const [key, value] of Object.entries({...parameters, node_ids: "ARRAY['search-seed','search-v2','search-seed']::text[]"})) {
+    family = family.replaceAll('%(' + key + ')s', value);
+  }
+  const members = readRows(`SET ROLE nebula_graph_reader; SELECT element_id FROM (${family}) f ORDER BY element_id;`);
+  if (members.join(',') !== 'archive:search-seed,archive:search-v2') {
+    throw new Error('overlapping seeds must return each family member once');
+  }
   const graphRows = readRows(`SET ROLE nebula_graph_reader;
     SELECT count(*) || '|' || string_agg(r.element_id, ',' ORDER BY r.element_id)
     FROM nebula_graph.read_relationships r

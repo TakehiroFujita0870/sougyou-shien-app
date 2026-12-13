@@ -1,6 +1,7 @@
 """Synthetic entrypoint routing tests without loading the Workers runtime."""
 from contextlib import asynccontextmanager
 import importlib
+import inspect
 import sys
 from types import ModuleType, SimpleNamespace
 import unittest
@@ -8,6 +9,33 @@ from unittest.mock import AsyncMock, patch
 
 import database
 from asset_routes import RouteResponse
+from index_runtime import IndexRunResult
+
+
+def _worker_env(*, scope="shareable-only-v1", has_ai=True):
+    binding = SimpleNamespace(host="host", port=5432, user="user", password="password", database="db")
+    values = {
+        "HYPERDRIVE": binding,
+        "HYPERDRIVE_WRITE": binding,
+        "SEARCH_INFERENCE_SCOPE": scope,
+    }
+    if has_ai:
+        values["AI"] = SimpleNamespace(run=lambda *_args, **_kwargs: None)
+    return SimpleNamespace(**values)
+
+
+def _daily_result(*, index_status="skipped"):
+    return {
+        "status": "ok",
+        "index": {
+            "status": index_status, "claimed": 0, "succeeded": 0,
+            "held": 0, "failed": 0, "requeued": 0,
+        },
+        "graph": {
+            "status": "ok", "inspected": 0, "succeeded": 0,
+            "held": 0, "failed": 0,
+        },
+    }
 
 
 class FakeResponse:
@@ -59,6 +87,121 @@ entry = _entry_module()
 
 
 class EntrypointRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_scheduled_prefers_entrypoint_env_and_normalizes_javascript_cron(self):
+        worker_env = _worker_env()
+        argument_env = _worker_env()
+        worker = entry.Default(env=worker_env)
+
+        class JavascriptCron:
+            def __str__(self):
+                return "*/15 * * * *"
+
+        controller = SimpleNamespace(cron=JavascriptCron())
+        result = IndexRunResult("ok", 1, 1, 0, 0, 0, 0)
+
+        with patch.object(entry, "run_scheduled_maintenance", AsyncMock(return_value=result)) as run, patch(
+            "builtins.print",
+        ) as log:
+            await worker.scheduled(controller, argument_env, object())
+
+        self.assertEqual(list(inspect.signature(entry.Default.scheduled).parameters), ["self", "controller", "env", "ctx"])
+        run.assert_awaited_once_with(worker_env, "*/15 * * * *")
+        log.assert_called_once_with("scheduled_maintenance", {
+            "status": "ok", "claimed": 1, "completed": 1, "requeued": 0, "failed": 0,
+        })
+
+    async def test_scheduled_falls_back_to_argument_env_only_when_entrypoint_env_is_missing(self):
+        fallback_env = _worker_env()
+        worker = entry.Default(env=SimpleNamespace())
+        with patch.object(
+            entry, "run_scheduled_maintenance", AsyncMock(return_value=_daily_result()),
+        ) as run, patch("builtins.print"):
+            await worker.scheduled(SimpleNamespace(cron="0 1 * * *"), fallback_env, object())
+        run.assert_awaited_once_with(fallback_env, "0 1 * * *")
+
+    async def test_scheduled_disabled_scope_is_failed_without_logging_private_result_fields(self):
+        worker_env = _worker_env(scope=None, has_ai=False)
+        worker = entry.Default(env=worker_env)
+        argument_env = _worker_env()
+        with patch.object(
+            entry, "run_scheduled_maintenance",
+            AsyncMock(return_value={"status": "disabled", "reason": "private node content"}),
+        ) as run, patch("builtins.print") as log:
+            with self.assertRaisesRegex(RuntimeError, "^scheduled maintenance failed$"):
+                await worker.scheduled(SimpleNamespace(cron="*/15 * * * *"), argument_env, object())
+        run.assert_awaited_once_with(worker_env, "*/15 * * * *")
+        log.assert_called_once_with("scheduled_maintenance", {"status": "disabled"})
+        self.assertNotIn("private node content", repr(log.call_args))
+
+    async def test_scheduled_known_requeue_is_reported_without_failing_the_invocation(self):
+        worker = entry.Default(env=_worker_env())
+        result = IndexRunResult("ok", 1, 0, 0, 0, 1, 0)
+        with patch.object(entry, "run_scheduled_maintenance", AsyncMock(return_value=result)), patch(
+            "builtins.print",
+        ) as log:
+            await worker.scheduled(SimpleNamespace(cron="*/15 * * * *"), object(), object())
+        log.assert_called_once_with("scheduled_maintenance", {
+            "status": "ok", "claimed": 1, "completed": 0, "requeued": 1, "failed": 0,
+        })
+
+    async def test_scheduled_partial_index_or_graph_result_is_failed(self):
+        worker = entry.Default(env=_worker_env())
+        result = IndexRunResult("partial", 1, 0, 0, 0, 0, 1)
+        with patch.object(entry, "run_scheduled_maintenance", AsyncMock(return_value=result)), patch(
+            "builtins.print",
+        ) as log:
+            with self.assertRaisesRegex(RuntimeError, "^scheduled maintenance failed$"):
+                await worker.scheduled(SimpleNamespace(cron="*/15 * * * *"), object(), object())
+        log.assert_called_once_with("scheduled_maintenance", {
+            "status": "partial", "claimed": 1, "completed": 0, "requeued": 0, "failed": 1,
+        })
+
+        graph_result = _daily_result(index_status="ok")
+        graph_result["status"] = "partial"
+        graph_result["graph"].update(status="partial", failed=1)
+        with patch.object(entry, "run_scheduled_maintenance", AsyncMock(return_value=graph_result)), patch(
+            "builtins.print",
+        ) as graph_log:
+            with self.assertRaisesRegex(RuntimeError, "^scheduled maintenance failed$"):
+                await worker.scheduled(SimpleNamespace(cron="0 1 * * *"), object(), object())
+        graph_log.assert_called_once_with("scheduled_maintenance", {
+            "status": "partial", "index_status": "ok", "graph_status": "partial",
+            "index_claimed": 0, "index_succeeded": 0, "index_requeued": 0,
+            "graph_succeeded": 0, "graph_failed": 1,
+        })
+
+    async def test_daily_disabled_index_scope_is_visible_while_graph_job_can_succeed(self):
+        worker = entry.Default(env=_worker_env(scope=None, has_ai=False))
+        with patch.object(entry, "run_scheduled_maintenance", AsyncMock(return_value=_daily_result())), patch(
+            "builtins.print",
+        ) as log:
+            await worker.scheduled(SimpleNamespace(cron="0 1 * * *"), object(), object())
+        log.assert_called_once_with("scheduled_maintenance", {
+            "status": "ok", "index_status": "skipped", "graph_status": "ok",
+            "index_claimed": 0, "index_succeeded": 0, "index_requeued": 0,
+            "graph_succeeded": 0, "graph_failed": 0,
+        })
+
+    async def test_scheduled_runtime_exception_is_redacted_and_marks_invocation_failed(self):
+        worker = entry.Default(env=SimpleNamespace())
+        with patch.object(
+            entry, "run_scheduled_maintenance", AsyncMock(side_effect=RuntimeError("private SQL and node id")),
+        ), patch("builtins.print") as log:
+            with self.assertRaisesRegex(RuntimeError, "^scheduled maintenance failed$"):
+                await worker.scheduled(SimpleNamespace(cron="0 1 * * *"), object(), object())
+        log.assert_called_once_with("scheduled_maintenance", {"status": "failed"})
+        self.assertNotIn("private SQL and node id", repr(log.call_args))
+
+    async def test_scheduled_rejects_unexpected_cron_without_running_maintenance(self):
+        worker = entry.Default(env=SimpleNamespace())
+        with patch.object(entry, "run_scheduled_maintenance", AsyncMock()) as run, patch(
+            "builtins.print",
+        ) as log:
+            with self.assertRaisesRegex(RuntimeError, "^scheduled maintenance failed$"):
+                await worker.scheduled(SimpleNamespace(cron="*/5 * * * *"), object(), object())
+        run.assert_not_awaited()
+        log.assert_called_once_with("scheduled_maintenance", {"status": "invalid"})
+
     async def test_private_backup_returns_ndjson_bytes_without_json_wrapping(self):
         worker = entry.Default(env=object())
         payload = b'{"type":"header"}\n{"type":"trailer"}\n'
