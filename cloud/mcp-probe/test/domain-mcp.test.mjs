@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { InMemoryTransport, LATEST_PROTOCOL_VERSION } from "@modelcontextprotocol/server";
 import { createDomainServer, DomainMcpError } from "../src/domain-mcp.mjs";
@@ -13,6 +14,7 @@ import {
 import { OWNER_GITHUB_ID } from "../src/probe.mjs";
 
 const OWNER_HEADER = "owner-mvp";
+const workerConfig = JSON.parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
 
 function catalog() {
   return {
@@ -159,7 +161,7 @@ test("owner-gated catalog registers JSON schemas and forwards calls through fixe
   }
 });
 
-test("unset mode keeps the synthetic probe and the founder mode requires a fresh matching grant", async () => {
+test("production mode loads the private catalog while an unset mode stays synthetic", async () => {
   const oldProbeGrant = { githubUserId: OWNER_GITHUB_ID, accessToken: "probe-token" };
   const legacyServer = await createMcpServerForRequest({}, oldProbeGrant);
   const legacyClient = await connect(legacyServer);
@@ -172,11 +174,11 @@ test("unset mode keeps the synthetic probe and the founder mode requires a fresh
 
   const binding = fakeBinding();
   const founderServer = await createMcpServerForRequest({
-    NEBULA_MCP_MODE: FOUNDER_GRAPH_MCP_MODE,
+    ...workerConfig.vars,
     DOMAIN_API: binding,
   }, {
     githubUserId: OWNER_GITHUB_ID,
-    mode: FOUNDER_GRAPH_MCP_MODE,
+    mode: workerConfig.vars.NEBULA_MCP_MODE,
     audienceVersion: MCP_AUDIENCE_VERSION,
   });
   const founderClient = await connect(founderServer);
@@ -187,6 +189,8 @@ test("unset mode keeps the synthetic probe and the founder mode requires a fresh
     await founderClient.close();
   }
   assert.equal(binding.calls.length, 1);
+  assert.equal(binding.calls[0].method, "GET");
+  assert.equal(binding.calls[0].pathname, "/v1/founder-graph/mcp/tools");
   assert.equal(binding.calls[0].headers["x-local-owner-id"], OWNER_HEADER);
 
   for (const rejectedGrant of [
@@ -196,7 +200,7 @@ test("unset mode keeps the synthetic probe and the founder mode requires a fresh
   ]) {
     const rejectedBinding = fakeBinding();
     const server = await createMcpServerForRequest({
-      NEBULA_MCP_MODE: FOUNDER_GRAPH_MCP_MODE,
+      ...workerConfig.vars,
       DOMAIN_API: rejectedBinding,
     }, rejectedGrant);
     const client = await connect(server);

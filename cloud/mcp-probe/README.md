@@ -2,11 +2,11 @@
 
 This Worker exposes an OAuth-protected Streamable HTTP MCP endpoint at `/mcp`, plus a public `GET /health` response. The authenticated account must have GitHub numeric ID `193402234`.
 
-With `NEBULA_MCP_MODE` unset, the Worker keeps the synthetic probe tools `save_probe_record` and `read_probe_record`. Both accept only a 6–32 character ASCII nonce made of uppercase letters, digits, and hyphens. The Worker sends only `{ action, nonce }` to the fixed Supabase Edge Function URL in `src/probe.mjs`; that function chooses the stored Markdown.
+The production configuration sets `NEBULA_MCP_MODE=founder-graph-v1`, so the Worker serves the owner-only Founder Graph catalog by default. When `NEBULA_MCP_MODE` is unset, it serves the synthetic probe tools `save_probe_record` and `read_probe_record`. Both accept only a 6–32 character ASCII nonce made of uppercase letters, digits, and hyphens. The Worker sends only `{ action, nonce }` to the fixed Supabase Edge Function URL in `src/probe.mjs`; that function chooses the stored Markdown.
 
-Setting `NEBULA_MCP_MODE=founder-graph-v1` selects the owner-only Founder Graph catalog through the private `DOMAIN_API` service binding. It provides shareable-record search and the existing save, edit, and meaning-relation explanation tools. Search and relation explanations send the query and shareable search text to Cloudflare's free AI binding; private records are excluded. The hosted route does not require a PC tunnel. The committed Wrangler config deliberately leaves this flag unset, so this switch is not active by default.
+Founder Graph mode loads the owner-only tool catalog through the private `DOMAIN_API` service binding at `/v1/founder-graph/mcp/tools`; tool definitions and calls stay on the existing private read and write routes. Search and relation explanations send the query and shareable search text to Cloudflare's free AI binding; private records are excluded. The hosted route does not require a PC tunnel.
 
-Both modes keep the fixed GitHub owner check and verify the grant's mode and audience version. Founder Graph grants do not reuse older synthetic grants, so enabling the mode requires a fresh OAuth authorization. GitHub access tokens are not stored in Founder Graph grants or returned to MCP clients. GitHub access is limited to public profile verification; no email or repository scope is requested.
+Both modes keep the fixed GitHub owner check and verify the grant's mode and audience version. After the production mode changes, reconnect ChatGPT once: the earlier synthetic grant has no refresh token and cannot authorize Founder Graph tools. GitHub access tokens are not stored in Founder Graph grants or returned to MCP clients. GitHub access is limited to public profile verification; no email or repository scope is requested.
 
 The provider keeps access tokens at one hour. Synthetic probe grants have no refresh token. Founder Graph grants receive a finite 30-day refresh token that the OAuth provider rotates automatically; the grant expires 30 days after authorization, so reconnecting is required after that period. No `offline_access` scope is needed.
 
@@ -37,7 +37,7 @@ npx wrangler@4.169.0 deploy --config .\wrangler.jsonc
 
 Wrangler prompts for each secret through standard input. Never place secret values in the command line, this repository, or logs. The `OAUTH_KV` binding is configured in `wrangler.jsonc` with the dedicated free KV namespace. The account ID is fixed in that config to prevent deploying into a different account. These commands deploy only `nebula-mcp-spike`; they do not change the existing Nebula Worker or application.
 
-For local development, create `.dev.vars` from `.dev.vars.example` using a separate GitHub OAuth App whose callback is `http://localhost:8788/callback`, then run:
+For local development, create `.dev.vars` from `.dev.vars.example` using a separate GitHub OAuth App whose callback is `http://localhost:8788/callback`. The checked-in Wrangler config selects Founder Graph mode for production. To use the synthetic probe locally, remove `NEBULA_MCP_MODE` from the local Wrangler config; an unset mode selects the probe. Then run:
 
 ```sh
 npm run dev

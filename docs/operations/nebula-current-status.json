@@ -1,12 +1,12 @@
 {
-  "updated_at": "2026-12-14T00:27:01Z",
-  "baseline_main": "3b939fbba5ea",
+  "updated_at": "2026-12-14T06:40:00Z",
+  "baseline_main": "dd47a8ecf2ab",
   "items": [
     {
       "id": "cloud_immediate_index", "title": "新規保存直後の検索反映", "scope": "committed-mcp-write-targeted-search-index",
-      "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "active", "next_action": "verify",
-      "note": "共有可のMCP保存が確定した後に対象の1件を索引登録する処理を配備。既存記録の索引更新は実稼働で確認した。新規保存から直後の検索までの通常接続での通し確認は未了。",
-      "evidence": [{"recorded_at": "2026-12-12T03:30:58Z", "scope": "committed-mcp-write-targeted-search-index", "result": "partial", "reference": "索引port18件・Worker111件とPG17の対象ID選択、原子claim、再送、試行上限・lease維持が成功。独立レビューの再送後未索引修復の指摘を修正。実クラウドは保存先接続障害のため未確認。"}, {"recorded_at":"2026-12-14T00:03:35Z","scope":"committed-mcp-write-targeted-search-index","result":"partial","reference":"本人専用Workerに配備。単体・実PG17で対象IDの選択、冪等な再送、試行上限を検査。クラウドの既存待ち行列を処理し、保存直後の検索とは別に結果を確認。"}]
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
+      "note": "本人専用クラウドMCPから新規の架空アイデアを保存し、直後の日本語検索でタイトルと保存時の識別子が一致した。アーカイブ後は通常の取得が404を返した。",
+      "evidence": [{"recorded_at": "2026-12-12T03:30:58Z", "scope": "committed-mcp-write-targeted-search-index", "result": "partial", "reference": "索引port18件・Worker111件とPG17の対象ID選択、原子claim、再送、試行上限・lease維持が成功。独立レビューの再送後未索引修復の指摘を修正。実クラウドは保存先接続障害のため未確認。"}, {"recorded_at":"2026-12-14T00:03:35Z","scope":"committed-mcp-write-targeted-search-index","result":"partial","reference":"本人専用Workerに配備。単体・実PG17で対象IDの選択、冪等な再送、試行上限を検査。クラウドの既存待ち行列を処理し、保存直後の検索とは別に結果を確認。"}, {"recorded_at":"2026-12-14T06:15:00Z","scope":"committed-mcp-write-targeted-search-index","result":"passed","reference":"通常保存先への新規capture_ideaの応答でindexed。次のsearchの初回応答に同一ID・日本語タイトルを確認。検証用の原文とClaimを結ぶEvidence登録も成功。アーカイブ後fetchは404。ChatGPTでの本人再認証は別項目。"}]
     },
     {
       "id": "cloud_database_connection", "title": "共有クラウド保存先の接続障害", "scope": "shared-supabase-project-dataplane-connection",
@@ -16,9 +16,9 @@
     },
     {
       "id": "cloud_graph_admin", "title": "クラウド保存先のグラフ監査と整理", "scope": "owner-postgres-graph-administration",
-      "implementation": "implemented", "verification": "failed", "delivery": "main", "runtime": "active", "next_action": "repair",
-      "note": "元の全件データと独立検査では監査結果を確認済み。クラウドの稼働DBを対象にした全体監査はエラーになった。削除権限は既定で無効。",
-      "evidence": [{"recorded_at": "2026-12-12T02:32:00Z", "scope": "owner-postgres-graph-administration", "result": "failed", "reference": "PR #506。実保存先の初回audit_graph(limit=1)はHTTP503/unavailable。適用や削除は未実施。"}, {"recorded_at": "2026-12-12T03:30:58Z", "scope": "owner-postgres-graph-administration", "result": "partial", "reference": "PR #507/#509、main 0bcad87473e1、private配備886c688c。内部lock/旧Evidence/不正Assertionを原本から再現。専用20件と原本1117ノード/441関係のオフライン走査、全体CIが成功。初回・invalidate後fetchの非公開を確認。稼働DB接続不能のため現行auditを成功としない。"}, {"recorded_at":"2026-12-14T00:03:35Z","scope":"owner-postgres-graph-administration","result":"failed","reference":"DB回復後、本人専用Workerでaudit_graph(limit=1)を実行してHTTP 500。変更や削除は実行していない。"}]
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
+      "note": "本人用の実クラウドで共有可能な全ノードを最後のページまで監査できる。グラフの更新や関係の有効期限に応じて再計算する。削除権限は既定で無効。",
+      "evidence": [{"recorded_at": "2026-12-12T02:32:00Z", "scope": "owner-postgres-graph-administration", "result": "failed", "reference": "PR #506。実保存先の初回audit_graph(limit=1)はHTTP503/unavailable。適用や削除は未実施。"}, {"recorded_at": "2026-12-12T03:30:58Z", "scope": "owner-postgres-graph-administration", "result": "partial", "reference": "PR #507/#509、main 0bcad87473e1、private配備886c688c。内部lock/旧Evidence/不正Assertionを原本から再現。専用20件と原本1117ノード/441関係のオフライン走査、全体CIが成功。初回・invalidate後fetchの非公開を確認。稼働DB接続不能のため現行auditを成功としない。"}, {"recorded_at":"2026-12-14T00:03:35Z","scope":"owner-postgres-graph-administration","result":"failed","reference":"DB回復後、本人専用Workerでaudit_graph(limit=1)を実行してHTTP 500。変更や削除は実行していない。"}, {"recorded_at":"2026-12-14T06:34:00Z","scope":"owner-postgres-graph-administration","result":"passed","reference":"本人用の実クラウドで先頭から末尾まで4ページを読み、共有可能な316ノード・236関係・孤立120件を照合。全ページの監査番号と件数が一致し、重複も欠落もなし。PG17で共有元更新・時間経過後の再計算を検査。"}]
     },
     {
       "id": "cloud_search_index", "title": "共有可能な記録のクラウド検索索引", "scope": "owner-shareable-resumable-hybrid-search-index",
@@ -80,8 +80,8 @@
     {
       "id": "cloud_product_cutover", "title": "通常データで使うクラウド版への切替", "scope": "production-cloud-mcp-api-ui-cutover",
       "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "active", "next_action": "integrate",
-      "note": "本人用クラウドWeb、内部MCPの保存・検索、検索索引の全件作成、バックアップを配備済み。公開ChatGPT接続は架空メモ専用。全体監査のHTTP 500、意味候補を含む通常保存先での通し確認、通常ChatGPT接続の本切替が残る。ローカルは停止を維持。",
-      "evidence": [{"recorded_at": "2026-12-11T16:10:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "main 2d77b487fc16と実配備の照合。全量保全・原文取込、Web操作、MCP内部fetch/Brief読取・capture、独立KV暗号化保存まで個別の実機検査成功。関連各項目に範囲別の根拠を保持。公開MCPの通常版切替・意味整理・検索モデル有効化を未実施のまま完了と扱わない。"}, {"recorded_at":"2026-12-14T00:18:51Z","scope":"production-cloud-mcp-api-ui-cutover","result":"partial","reference":"クラウドの共有可能な266件を索引登録し、内部MCPで日本語の関連結果を確認。通常のChatGPTの公開入口は変更していない。全体監査はcloud_graph_adminを参照。"}]
+      "note": "クラウド版の通常接続を配備した。全件監査、保存直後の日本語検索、根拠の引用付きの関係登録と再取得が実クラウドで成功した。ChatGPTクライアントの本人認証と既存プラグインの接続更新が残る。PCの旧版は停止中。",
+      "evidence": [{"recorded_at": "2026-12-11T16:10:00Z", "scope": "production-cloud-mcp-api-ui-cutover", "result": "partial", "reference": "main 2d77b487fc16と実配備の照合。全量保全・原文取込、Web操作、MCP内部fetch/Brief読取・capture、独立KV暗号化保存まで個別の実機検査成功。関連各項目に範囲別の根拠を保持。公開MCPの通常版切替・意味整理・検索モデル有効化を未実施のまま完了と扱わない。"}, {"recorded_at":"2026-12-14T00:18:51Z","scope":"production-cloud-mcp-api-ui-cutover","result":"partial","reference":"クラウドの共有可能な266件を索引登録し、内部MCPで日本語の関連結果を確認。通常のChatGPTの公開入口は変更していない。全体監査はcloud_graph_adminを参照。"}, {"recorded_at":"2026-12-14T06:40:00Z","scope":"production-cloud-mcp-api-ui-cutover","result":"partial","reference":"本人用の公開入口を通常モードに配備。サービスの稼働・認証案内は200、匿名MCPは401。実データの全ページ監査と日本語検索、架空レポートの引用付き関係の再取得に成功。ChatGPT本人認証とプラグインの更新は個別に確認する。"}]
     },
     {
       "id": "cloud_connection_probe", "title": "本人限定のクラウド保存接続試験", "scope": "cloud-synthetic-auth-mcp-probe",
