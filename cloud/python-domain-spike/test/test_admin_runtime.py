@@ -1,13 +1,25 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 import unittest
 
 import admin_runtime
+import audit_cache
 from nebula.founder_graph_mcp import McpReadError
 
 
 class AdminRuntimeTests(unittest.IsolatedAsyncioTestCase):
+    def test_audit_cache_expires_at_the_first_remaining_visibility_transition(self):
+        start = datetime(2020, 1, 1, tzinfo=timezone.utc)
+        payloads = {"a": {"node_type": "relation_assertion", "valid_from": "2010-01-01T00:00:00Z",
+                          "expires_at": "2030-01-01T00:00:00Z"},
+                    "b": {"node_type": "relation_assertion", "valid_from": "2025-01-01T00:00:00Z"}}
+        legacy = [{"expires_at": "2023-03-01T00:00:00Z"}]
+        self.assertEqual(audit_cache._next_transition(start, payloads, legacy).year, 2023)
+        self.assertEqual(audit_cache._next_transition(start, payloads, []).year, 2025)
+        self.assertIsNone(audit_cache._next_transition(start, {}, []))
+
     async def test_owner_is_rejected_before_database_access(self):
         database = SimpleNamespace(OWNER_ID="owner-mvp", cursor_transaction=lambda *a, **kw: self.fail("unexpected DB"))
         with self.assertRaises(McpReadError) as error:
