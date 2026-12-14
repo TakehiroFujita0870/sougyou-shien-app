@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 import json
+from time import monotonic
 from typing import Any
 
 from .founder_graph import (
+    EgressPolicy,
+    Idea,
     NodeType,
 )
 from .founder_graph_errors import DomainValidationError
@@ -26,14 +29,21 @@ from .founder_graph_read import (
     GraphReadUnavailableError,
     RelationPathStep,
 )
+from .founder_graph_lifecycle_resolver import resolve_restored_idea_reference
 from .founder_graph_read_contract import FIELD_ALLOWLIST, NON_CURRENT_STATUSES
 from .founder_graph_write import GraphReadSnapshot
 
 
 _PAGE_SIZE = 1000
 _NODE_PAGE = """SELECT n.element_id,
-       (n.record #- '{properties,search_embedding}'
-                  #- '{properties,search_embedding_e5base}')::text AS record
+       (CASE
+          WHEN n.record->'properties'->>'status' IN
+               ('retracted','superseded','expired','cancelled','revoked','archived')
+            OR n.record->'properties'->>'node_type' IN ('source','source_revision','content_chunk')
+          THEN n.record
+          ELSE n.record #- '{properties,search_embedding}'
+                      #- '{properties,search_embedding_e5base}'
+        END)::text AS record
 FROM nebula_graph.read_nodes n
 WHERE n.record->'properties'->>'owner_id'=%(owner_id)s
   AND n.element_id>%(after)s
@@ -219,7 +229,8 @@ class PostgresGraphAdminReadPort:
         self._graph_reads = GraphReadService(self._snapshot_port)
         self._cache: tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...], tuple[Any, ...]] | None = None
         self._raw_only_node_ids: set[str] = set()
-        self._assertion_results: dict[str, RelationPathStep | None] = {}
+        self._assertion_index: dict[str, RelationPathStep] | None = None
+        self._shareable_idea_brief_ids: dict[str, str] | None = None
 
     @property
     def owner_id(self) -> str:
@@ -230,7 +241,8 @@ class PostgresGraphAdminReadPort:
         self._cache = None
         self._raw_only_node_ids.clear()
         self._snapshot_port.snapshot = None
-        self._assertion_results.clear()
+        self._assertion_index = None
+        self._shareable_idea_brief_ids = None
 
     def inventory(self) -> tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...]]:
         payloads, edges, _legacy = self._load_inventory()
@@ -268,21 +280,97 @@ class PostgresGraphAdminReadPort:
     def fetch_idea_brief(self, idea_id: str, *, owner_id: str) -> dict[str, Any]:
         return self._brief_reader.fetch_idea_brief(idea_id, owner_id=owner_id)
 
+    def fetch_idea_brief_ids(
+        self, idea_ids: Sequence[str], *, owner_id: str,
+    ) -> dict[str, str]:
+        """Resolve current shareable brief IDs from the validated inventory snapshot."""
+        if owner_id != self._owner_id or not isinstance(idea_ids, Sequence) or isinstance(idea_ids, (str, bytes)):
+            return {}
+        requested = {
+            identity.strip() for identity in idea_ids
+            if isinstance(identity, str) and identity.strip() and len(identity) <= 200
+        }
+        if not requested:
+            return {}
+        self._load_inventory()
+        if self._shareable_idea_brief_ids is None:
+            self._shareable_idea_brief_ids = self._build_shareable_idea_brief_ids()
+        return {
+            identity: self._shareable_idea_brief_ids[identity]
+            for identity in requested if identity in self._shareable_idea_brief_ids
+        }
+
+    def _build_shareable_idea_brief_ids(self) -> dict[str, str]:
+        snapshot = self._snapshot_port.snapshot
+        if snapshot is None:
+            return {}
+        ideas = {
+            node.id: node for node in snapshot.nodes
+            if isinstance(node, Idea) and node.owner_id == self._owner_id
+        }
+        children: dict[str, list[Idea]] = {}
+        for idea in ideas.values():
+            if idea.supersedes_id is not None:
+                children.setdefault(idea.supersedes_id, []).append(idea)
+        latest_by_root = dict(snapshot.latest_idea_briefs)
+        result: dict[str, str] = {}
+        for root in ideas.values():
+            if root.supersedes_id is not None:
+                continue
+            chain = [root]
+            seen = {root.id}
+            current = root
+            while True:
+                next_ideas = children.get(current.id, ())
+                if len(next_ideas) > 1:
+                    break
+                if not next_ideas:
+                    if (
+                        GraphReadService._visible(current, self._owner_id)
+                        and getattr(current.status, "value", current.status) != "failed"
+                        and current.egress_policy is EgressPolicy.SHAREABLE
+                    ):
+                        latest = latest_by_root.get(root.id)
+                        if (
+                            latest is not None
+                            and latest.owner_id == self._owner_id
+                            and latest.idea_lineage_root_id == root.id
+                            and latest.egress_policy == EgressPolicy.SHAREABLE.value
+                            and resolve_restored_idea_reference(latest.based_on_idea_id, chain) is current
+                        ):
+                            result[current.id] = latest.id
+                    break
+                child = next_ideas[0]
+                if child.id in seen or child.revision != current.revision + 1:
+                    break
+                chain.append(child)
+                seen.add(child.id)
+                current = child
+        return result
+
     def fetch_relation_assertion(self, node_id: str, *, owner_id: str) -> RelationPathStep:
         if owner_id != self._owner_id:
             raise GraphReadNotFoundError("node was not found")
         self._load_inventory()
-        try:
-            result = self._assertion_results.get(node_id, ...)
-            if result is ...:
-                result = self._graph_reads.fetch_relation_assertion(node_id, owner_id=owner_id)
-                self._assertion_results[node_id] = result
-            if result is None:
-                raise GraphReadNotFoundError("node was not found")
-            return result
-        except GraphReadNotFoundError:
-            self._assertion_results[node_id] = None
-            raise
+        if self._assertion_index is None:
+            snapshot = self._snapshot_port.snapshot
+            if snapshot is None:
+                raise GraphReadUnavailableError("admin graph snapshot is unavailable")
+            nodes = {node.id: node for node in snapshot.nodes}
+            adjacency: dict[str, list[tuple[str, RelationPathStep]]] = {}
+            GraphReadService._add_formal_assertion_edges(
+                adjacency, snapshot, nodes, owner_id, datetime.now(timezone.utc), monotonic(), 30_000,
+            )
+            self._assertion_index = {
+                step.relation_assertion_id: step
+                for neighbors in adjacency.values()
+                for _neighbor, step in neighbors
+                if step.traversal_direction == "outgoing"
+            }
+        result = self._assertion_index.get(node_id)
+        if result is None:
+            raise GraphReadNotFoundError("node was not found")
+        return result
 
     def _load_inventory(
         self,

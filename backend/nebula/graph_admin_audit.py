@@ -146,7 +146,17 @@ def safe_graph(writes, reads):
         payload = payloads[identity]
         if payload.get("node_type") == "content_chunk" and payload.get("source_revision_id") not in safe:
             safe.pop(identity, None)
-        if payload.get("node_type") == "idea":
+    idea_ids = [identity for identity, node in safe.items() if node["kind"] == "idea"]
+    fetch_brief_ids = getattr(reads, "fetch_idea_brief_ids", None)
+    if callable(fetch_brief_ids):
+        brief_ids = fetch_brief_ids(idea_ids, owner_id=owner)
+        if isinstance(brief_ids, dict):
+            public_briefs.update(
+                brief_id for idea_id in idea_ids
+                if type(brief_id := brief_ids.get(idea_id)) is str and brief_id
+            )
+    else:
+        for identity in idea_ids:
             try:
                 public_briefs.add(reads.fetch_idea_brief(identity, owner_id=owner)["brief_id"])
             except GraphReadNotFoundError:

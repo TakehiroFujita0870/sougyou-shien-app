@@ -683,14 +683,21 @@ class GraphReadService:
             if successor is not None and predecessor_id in assertions:
                 successor_ids.setdefault(predecessor_id, set()).add(successor.id)
 
+        edge_counts: dict[tuple[str, str, str], int] = {}
+        outgoing_targets: dict[tuple[str, str], set[str]] = {}
+        incoming_sources: dict[tuple[str, str], set[str]] = {}
+        for source_id, label, target_id in edges:
+            edge = (source_id, label, target_id)
+            edge_counts[edge] = edge_counts.get(edge, 0) + 1
+            outgoing_targets.setdefault((source_id, label), set()).add(target_id)
+            incoming_sources.setdefault((label, target_id), set()).add(source_id)
+
         latest_briefs = dict(snapshot.latest_idea_briefs)
         for assertion in assertions.values():
             cls._check_timeout(started, timeout_ms)
             # Any same-owner successor suppresses the predecessor, even when
             # the successor is rejected/expired or its two references disagree.
-            if successor_ids.get(assertion.id):
-                continue
-            if not cls._assertion_current(assertion, node_by_id, owner_id, at):
+            if not cls._assertion_current(assertion, node_by_id, owner_id, at, successor_ids):
                 continue
             if assertion.egress_policy is not EgressPolicy.SHAREABLE:
                 continue
@@ -740,9 +747,6 @@ class GraphReadService:
                         section_index=valid_section,
                     )
             valid_evidence = True
-            edge_counts: dict[tuple[str, str, str], int] = {}
-            for edge in edges:
-                edge_counts[edge] = edge_counts.get(edge, 0) + 1
             for evidence_id in assertion.evidence_ids:
                 evidence = node_by_id.get(evidence_id)
                 if (
@@ -784,13 +788,16 @@ class GraphReadService:
                     or edge_counts.get((source_record.id, "HAS_SOURCE_REVISION", revision.id)) != 1
                     or edge_counts.get((source_record.id, "CURRENT_SOURCE_REVISION", revision.id)) != 1
                     or any(
-                        edge[0] == evidence.id and edge[1] == "EVIDENCE_FROM" and edge[2] != chunk.id
-                        for edge in edges
+                        target_id != chunk.id
+                        for target_id in outgoing_targets.get((evidence.id, "EVIDENCE_FROM"), ())
                     )
-                    or any(edge[1] == "HAS_CHUNK" and edge[2] == chunk.id and edge[0] != revision.id for edge in edges)
                     or any(
-                        edge[0] == source_record.id and edge[1] == "CURRENT_SOURCE_REVISION" and edge[2] != revision.id
-                        for edge in edges
+                        source_id != revision.id
+                        for source_id in incoming_sources.get(("HAS_CHUNK", chunk.id), ())
+                    )
+                    or any(
+                        target_id != revision.id
+                        for target_id in outgoing_targets.get((source_record.id, "CURRENT_SOURCE_REVISION"), ())
                     )
                 ):
                     valid_evidence = False
@@ -822,13 +829,21 @@ class GraphReadService:
             adjacency.setdefault(target.id, []).append((source.id, replace(step, from_id=target.id, to_id=source.id, traversal_direction="incoming")))
 
     @staticmethod
-    def _assertion_current(assertion: RelationAssertion, node_by_id: Mapping[str, Any], owner_id: str, at: datetime) -> bool:
+    def _assertion_current(
+        assertion: RelationAssertion,
+        node_by_id: Mapping[str, Any],
+        owner_id: str,
+        at: datetime,
+        successor_ids: Mapping[str, set[str]] | None = None,
+    ) -> bool:
         if assertion.status not in {RelationshipStatus.PROPOSED, RelationshipStatus.INFERRED, RelationshipStatus.CONFIRMED}:
             return False
         if assertion.valid_from.tzinfo is None or (assertion.expires_at is not None and assertion.expires_at.tzinfo is None):
             return False
         if assertion.valid_from > at or (assertion.expires_at is not None and assertion.expires_at <= at):
             return False
+        if successor_ids is not None:
+            return not successor_ids.get(assertion.id)
         return not any(
             isinstance(candidate, RelationAssertion)
             and candidate.owner_id == owner_id
