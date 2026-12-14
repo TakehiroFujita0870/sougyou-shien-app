@@ -9,7 +9,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "ai": {"binding": "AI"},
-  "vars": {"SEARCH_INFERENCE_SCOPE": "shareable-only-v1"},
+  "vars": {"SEARCH_INFERENCE_SCOPE": "shareable-only-v1", "AUDIT_PROJECTION": "generation-v1"},
   "triggers": {"crons": ["*/15 * * * *", "0 1 * * *"]},
   "hyperdrive": [
     {

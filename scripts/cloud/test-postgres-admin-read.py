@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 from hashlib import sha256
+import asyncio
+from contextlib import asynccontextmanager
 import os
 from pathlib import Path
 import subprocess
@@ -15,8 +17,10 @@ from time import sleep
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "cloud" / "python-domain-spike" / "src"))
 
 import pg8000.dbapi
+import audit_cache
 from nebula.founder_graph import (
     Claim,
     EgressPolicy,
@@ -113,6 +117,47 @@ def fetch_rows(cursor):
         names = [column[0] for column in cursor.description]
         return [dict(zip(names, row)) for row in cursor.fetchall()]
     return run
+
+
+def check_audit_cache(port):
+    class Database:
+        @staticmethod
+        @asynccontextmanager
+        async def cursor_transaction(env, *, write=False):
+            conn, cursor = connect(port)
+            try:
+                cursor.execute("SET ROLE " + ("nebula_graph_writer" if write else "nebula_graph_reader"))
+                conn.commit()
+                access = "READ WRITE" if write else "READ ONLY"
+                cursor.execute(f"SET TRANSACTION ISOLATION LEVEL REPEATABLE READ {access}")
+                yield cursor
+                conn.commit()
+            finally:
+                conn.close()
+
+    calls = []
+    def ports(cursor, owner):
+        calls.append(owner)
+        surface, reader = read_surface(cursor)
+        return surface.writes, reader
+
+    def page(**options):
+        return asyncio.run(audit_cache.read_page(None, options, OWNER, Database, ports))
+
+    first = page(limit=3)
+    second = page(limit=3, cursor=first["next_cursor"])
+    assert len(calls) == 1 and first["snapshot_id"] == second["snapshot_id"]
+    assert first["summary"] == second["summary"] and len(second["results"]) == 3
+    assert not {r["id"] for r in first["results"]} & {r["id"] for r in second["results"]}
+    assert page(collection="edges", limit=1)["collection"] == "edges" and len(calls) == 1
+    # A time boundary or any change to the graph must force canonical authorization again.
+    psql("update nebula_graph.audit_projection set valid_until=now()")
+    page(limit=1)
+    assert len(calls) == 2
+    psql("update nebula_graph.runtime_nodes set record=record where false")
+    page(limit=1)
+    assert len(calls) == 3
+    assert psql("select has_table_privilege('anon','nebula_graph.audit_projection','select')") == "f"
 
 
 def read_surface(cursor):
@@ -224,6 +269,8 @@ def main():
             "graph-runtime.sql",
             "graph-aggregate.sql",
             "graph-runtime-integrity.sql",
+            "graph-search-source-generation.sql",
+            "graph-audit-cache.sql",
         ):
             psql((ROOT / "scripts" / "cloud" / name).read_text(encoding="utf-8"))
         port = int(docker("port", CONTAINER, "5432/tcp").splitlines()[0].rsplit(":", 1)[1])
@@ -313,6 +360,9 @@ def main():
         if audit["summary"]["node_count"] != NODE_COUNT + 2 or audit["total"] != NODE_COUNT + 2:
             raise AssertionError("GraphAdmin audit applied the browser node ceiling")
         connection.commit()
+
+        stage = "owner projection reuse, graph and time invalidation"
+        check_audit_cache(port)
 
         stage = "proposal without candidate manifests"
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")

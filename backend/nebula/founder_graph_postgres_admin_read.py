@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 import json
+from time import monotonic
 from typing import Any
 
 from .founder_graph import (
+    EgressPolicy,
+    Idea,
     NodeType,
 )
 from .founder_graph_errors import DomainValidationError
@@ -16,7 +19,12 @@ from .founder_graph_neo4j import Neo4jGraphGateway
 from .founder_graph_neo4j_idea_brief import _decode_persisted_idea_brief
 from .founder_graph_neo4j_read import parse_node_payload
 from .founder_graph_postgres_brief_read import PostgresGraphBriefReadService
-from .founder_graph_postgres_mcp_read import PostgresGraphReadPort
+from .founder_graph_postgres_mcp_read import (
+    _FAMILY_NODE_TYPES,
+    _MAX_FAMILY_DEPTH,
+    _MAX_FAMILY_ROWS,
+    PostgresGraphReadPort,
+)
 from .founder_graph_postgres_search import _decode_node, _node_row, _record
 from .founder_graph_source_decode import _EMBEDDING_PROPERTY_KINDS, _validate_embedding_properties
 from .founder_graph_read import (
@@ -26,12 +34,67 @@ from .founder_graph_read import (
     GraphReadUnavailableError,
     RelationPathStep,
 )
+from .founder_graph_lifecycle_resolver import resolve_restored_idea_reference
 from .founder_graph_read_contract import FIELD_ALLOWLIST, NON_CURRENT_STATUSES
 from .founder_graph_write import GraphReadSnapshot
 
 
 _PAGE_SIZE = 1000
-_NODE_PAGE = """SELECT n.element_id,n.record::text AS record
+
+
+def _valid_embedding_vector_sql(vector_name: str, dimensions_name: str) -> str:
+    properties = "n.record->'properties'"
+    vector = f"{properties}->'{vector_name}'"
+    dimensions = f"{properties}->'{dimensions_name}'"
+    return f"""CASE
+        WHEN NOT ({properties} ? '{vector_name}') THEN TRUE
+        WHEN jsonb_typeof({vector}) <> 'array' THEN FALSE
+        WHEN EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements({vector}) AS component(value)
+            WHERE CASE WHEN jsonb_typeof(component.value) = 'number'
+                THEN abs(component.value::text::numeric) <= 1.7976931348623157e308::numeric
+                ELSE FALSE END IS NOT TRUE
+        ) THEN FALSE
+        WHEN jsonb_array_length({vector}) = 0 THEN TRUE
+        WHEN NOT ({properties} ? '{dimensions_name}') THEN TRUE
+        WHEN jsonb_typeof({dimensions}) <> 'number' THEN FALSE
+        WHEN ({dimensions})::text !~ '^[1-9][0-9]*$' THEN FALSE
+        ELSE ({dimensions})::text = jsonb_array_length({vector})::text
+    END"""
+
+
+_VALID_EMBEDDINGS = (
+    f"({_valid_embedding_vector_sql('search_embedding', 'embedding_dimensions')})"
+    " AND "
+    f"({_valid_embedding_vector_sql('search_embedding_e5base', 'embedding_e5base_dimensions')})"
+)
+_NODE_PAGE = f"""SELECT n.element_id,
+       (CASE
+          WHEN n.record->'properties'->>'node_type' IS NULL
+            AND NOT (n.record->'labels' @> '["IdeaBriefVersion"]'::jsonb)
+            AND NOT (n.record->'labels' @> '["FounderGraphAssertionFamilyLock"]'::jsonb)
+            AND NOT (n.record->'labels' @> '["FounderGraphJobQueueLock"]'::jsonb)
+          THEN jsonb_build_object(
+              'element_id', n.record->'element_id',
+              'record_type', n.record->'record_type',
+              'labels', n.record->'labels',
+              'properties', jsonb_build_object(
+                  'owner_id', n.record->'properties'->'owner_id',
+                  'id', n.record->'properties'->'id'
+              )
+          )
+          WHEN n.record->'properties'->>'status' IN
+               ('retracted','superseded','expired','cancelled','revoked','archived')
+            OR n.record->'properties'->>'node_type' IN ('source','source_revision','content_chunk')
+          THEN CASE WHEN {_VALID_EMBEDDINGS} THEN
+              n.record #- '{{properties,search_embedding}}'
+                        #- '{{properties,search_embedding_e5base}}'
+              ELSE n.record
+          END
+          ELSE n.record #- '{{properties,search_embedding}}'
+                     #- '{{properties,search_embedding_e5base}}'
+        END)::text AS record
 FROM nebula_graph.read_nodes n
 WHERE n.record->'properties'->>'owner_id'=%(owner_id)s
   AND n.element_id>%(after)s
@@ -39,7 +102,10 @@ ORDER BY n.element_id
 LIMIT %(limit)s"""
 _EDGE_PAGE = """SELECT r.element_id AS edge_element_id,
        r.source_element_id,r.target_element_id,r.record::text AS edge_record,
-       s.record::text AS source_record,t.record::text AS target_record
+       s.record->'properties'->>'id' AS source_id,
+       s.record->'properties'->>'owner_id' AS source_owner_id,
+       t.record->'properties'->>'id' AS target_id,
+       t.record->'properties'->>'owner_id' AS target_owner_id
 FROM nebula_graph.read_relationships r
 JOIN nebula_graph.read_nodes s ON s.element_id=r.source_element_id
 JOIN nebula_graph.read_nodes t ON t.element_id=r.target_element_id
@@ -214,7 +280,10 @@ class PostgresGraphAdminReadPort:
         self._graph_reads = GraphReadService(self._snapshot_port)
         self._cache: tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...], tuple[Any, ...]] | None = None
         self._raw_only_node_ids: set[str] = set()
-        self._assertion_results: dict[str, RelationPathStep | None] = {}
+        self._assertion_index: dict[str, RelationPathStep] | None = None
+        self._shareable_idea_brief_ids: dict[str, str] | None = None
+        self._family_rows_by_id: dict[str, dict[str, Any]] = {}
+        self._family_children: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     @property
     def owner_id(self) -> str:
@@ -225,7 +294,10 @@ class PostgresGraphAdminReadPort:
         self._cache = None
         self._raw_only_node_ids.clear()
         self._snapshot_port.snapshot = None
-        self._assertion_results.clear()
+        self._assertion_index = None
+        self._shareable_idea_brief_ids = None
+        self._family_rows_by_id.clear()
+        self._family_children.clear()
 
     def inventory(self) -> tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...]]:
         payloads, edges, _legacy = self._load_inventory()
@@ -244,24 +316,164 @@ class PostgresGraphAdminReadPort:
             raise GraphReadNotFoundError("node was not found")
         return self._fetcher.fetch(node_id, owner_id=owner_id)
 
+    def fetch_many(self, node_ids: Sequence[str], *, owner_id: str) -> dict[str, Any]:
+        """Use the strict canonical decoder over this inventory's family snapshot."""
+        if owner_id != self._owner_id:
+            return self._fetcher.fetch_many(node_ids, owner_id=owner_id)
+        if (
+            not isinstance(node_ids, Sequence) or isinstance(node_ids, (str, bytes))
+            or len(node_ids) > 50
+            or any(not isinstance(identity, str) or not identity.strip() or len(identity) > 200
+                   for identity in node_ids)
+        ):
+            return self._fetcher.fetch_many(node_ids, owner_id=owner_id)
+        self._load_inventory()
+        payloads = self._cache[0] if self._cache is not None else {}
+        family_ids, direct_ids = [], []
+        for identity in dict.fromkeys(node_id.strip() for node_id in node_ids):
+            if identity in self._raw_only_node_ids:
+                continue
+            payload = payloads.get(identity)
+            if payload is None:
+                continue
+            if payload.get("node_type") in _FAMILY_NODE_TYPES:
+                family_ids.append(identity)
+            else:
+                direct_ids.append(identity)
+
+        views: dict[str, Any] = {}
+        for identity in family_ids:
+            try:
+                views[identity] = self._fetcher._decode_family(
+                    self._family_rows_for(identity), identity, owner_id,
+                )
+            except GraphReadNotFoundError:
+                continue
+        if direct_ids:
+            views.update(self._fetcher.fetch_many(direct_ids, owner_id=owner_id))
+        return views
+
+    def _family_rows_for(self, node_id: str) -> tuple[dict[str, Any], ...]:
+        """Rebuild the same bounded revision closure queried by the family SQL."""
+        target = self._family_rows_by_id.get(node_id)
+        if target is None:
+            return ()
+        rows: list[dict[str, Any]] = []
+        pending: list[tuple[dict[str, Any], int, tuple[str, ...]]] = [
+            (target, 0, (target["element_id"],)),
+        ]
+        while pending and len(rows) <= _MAX_FAMILY_ROWS:
+            current, depth, path = pending.pop()
+            rows.append({**current, "depth": depth})
+            node_type = current.get("node_type")
+            if depth >= _MAX_FAMILY_DEPTH or node_type not in _FAMILY_NODE_TYPES:
+                continue
+            neighbors = []
+            parent_id = current.get("supersedes_id")
+            parent = self._family_rows_by_id.get(parent_id) if isinstance(parent_id, str) else None
+            if parent is not None and parent.get("node_type") == node_type:
+                neighbors.append(parent)
+            neighbors.extend(self._family_children.get((node_type, current["id"]), ()))
+            for neighbor in neighbors:
+                element_id = neighbor["element_id"]
+                if element_id not in path:
+                    pending.append((neighbor, depth + 1, (*path, element_id)))
+        return tuple(rows)
+
     def fetch_idea_brief(self, idea_id: str, *, owner_id: str) -> dict[str, Any]:
         return self._brief_reader.fetch_idea_brief(idea_id, owner_id=owner_id)
+
+    def fetch_idea_brief_ids(
+        self, idea_ids: Sequence[str], *, owner_id: str,
+    ) -> dict[str, str]:
+        """Resolve current shareable brief IDs from the validated inventory snapshot."""
+        if owner_id != self._owner_id or not isinstance(idea_ids, Sequence) or isinstance(idea_ids, (str, bytes)):
+            return {}
+        requested = {
+            identity.strip() for identity in idea_ids
+            if isinstance(identity, str) and identity.strip() and len(identity) <= 200
+        }
+        if not requested:
+            return {}
+        self._load_inventory()
+        if self._shareable_idea_brief_ids is None:
+            self._shareable_idea_brief_ids = self._build_shareable_idea_brief_ids()
+        return {
+            identity: self._shareable_idea_brief_ids[identity]
+            for identity in requested if identity in self._shareable_idea_brief_ids
+        }
+
+    def _build_shareable_idea_brief_ids(self) -> dict[str, str]:
+        snapshot = self._snapshot_port.snapshot
+        if snapshot is None:
+            return {}
+        ideas = {
+            node.id: node for node in snapshot.nodes
+            if isinstance(node, Idea) and node.owner_id == self._owner_id
+        }
+        children: dict[str, list[Idea]] = {}
+        for idea in ideas.values():
+            if idea.supersedes_id is not None:
+                children.setdefault(idea.supersedes_id, []).append(idea)
+        latest_by_root = dict(snapshot.latest_idea_briefs)
+        result: dict[str, str] = {}
+        for root in ideas.values():
+            if root.supersedes_id is not None:
+                continue
+            chain = [root]
+            seen = {root.id}
+            current = root
+            while True:
+                next_ideas = children.get(current.id, ())
+                if len(next_ideas) > 1:
+                    break
+                if not next_ideas:
+                    if (
+                        GraphReadService._visible(current, self._owner_id)
+                        and getattr(current.status, "value", current.status) != "failed"
+                        and current.egress_policy is EgressPolicy.SHAREABLE
+                    ):
+                        latest = latest_by_root.get(root.id)
+                        if (
+                            latest is not None
+                            and latest.owner_id == self._owner_id
+                            and latest.idea_lineage_root_id == root.id
+                            and latest.egress_policy == EgressPolicy.SHAREABLE.value
+                            and resolve_restored_idea_reference(latest.based_on_idea_id, chain) is current
+                        ):
+                            result[current.id] = latest.id
+                    break
+                child = next_ideas[0]
+                if child.id in seen or child.revision != current.revision + 1:
+                    break
+                chain.append(child)
+                seen.add(child.id)
+                current = child
+        return result
 
     def fetch_relation_assertion(self, node_id: str, *, owner_id: str) -> RelationPathStep:
         if owner_id != self._owner_id:
             raise GraphReadNotFoundError("node was not found")
         self._load_inventory()
-        try:
-            result = self._assertion_results.get(node_id, ...)
-            if result is ...:
-                result = self._graph_reads.fetch_relation_assertion(node_id, owner_id=owner_id)
-                self._assertion_results[node_id] = result
-            if result is None:
-                raise GraphReadNotFoundError("node was not found")
-            return result
-        except GraphReadNotFoundError:
-            self._assertion_results[node_id] = None
-            raise
+        if self._assertion_index is None:
+            snapshot = self._snapshot_port.snapshot
+            if snapshot is None:
+                raise GraphReadUnavailableError("admin graph snapshot is unavailable")
+            nodes = {node.id: node for node in snapshot.nodes}
+            adjacency: dict[str, list[tuple[str, RelationPathStep]]] = {}
+            GraphReadService._add_formal_assertion_edges(
+                adjacency, snapshot, nodes, owner_id, datetime.now(timezone.utc), monotonic(), 30_000,
+            )
+            self._assertion_index = {
+                step.relation_assertion_id: step
+                for neighbors in adjacency.values()
+                for _neighbor, step in neighbors
+                if step.traversal_direction == "outgoing"
+            }
+        result = self._assertion_index.get(node_id)
+        if result is None:
+            raise GraphReadNotFoundError("node was not found")
+        return result
 
     def _load_inventory(
         self,
@@ -271,6 +483,7 @@ class PostgresGraphAdminReadPort:
 
         payloads: dict[str, dict[str, Any]] = {}
         typed_nodes: dict[str, Any] = {}
+        family_rows_by_id: dict[str, dict[str, Any]] = {}
         raw_only_node_ids: set[str] = set()
         briefs_by_root: dict[str, list[Any]] = {}
         element_to_identity: dict[str, str] = {}
@@ -310,6 +523,26 @@ class PostgresGraphAdminReadPort:
                 element_to_identity[element_id] = identity
                 identity_to_element[identity] = element_id
                 raw_kind = properties.get("node_type")
+                if raw_kind in _FAMILY_NODE_TYPES:
+                    raw_revision = properties.get("revision")
+                    revision_text = "" if raw_revision is None else str(raw_revision)
+                    family_rows_by_id[identity] = {
+                        "element_id": element_id,
+                        "labels": list(labels),
+                        "id": identity,
+                        "owner_id": self._owner_id,
+                        "node_type": raw_kind,
+                        "status": properties.get("status"),
+                        "revision": (
+                            int(revision_text)
+                            if revision_text.isascii() and revision_text.isdigit() and len(revision_text) <= 9
+                            else None
+                        ),
+                        "supersedes_id": properties.get("supersedes_id"),
+                        "egress_policy": properties.get("egress_policy"),
+                        "payload_json": properties.get("payload_json"),
+                        "depth": 0,
+                    }
                 if raw_kind is None and "IdeaBriefVersion" not in labels:
                     continue
                 kind = "idea_brief_version" if raw_kind is None else raw_kind
@@ -401,30 +634,21 @@ class PostgresGraphAdminReadPort:
                     continue
                 source_element = row.get("source_element_id")
                 target_element = row.get("target_element_id")
+                source_id = element_to_identity.get(source_element)
+                target_id = element_to_identity.get(target_element)
                 if (
                     edge.get("start_node_element_id") != source_element
                     or edge.get("end_node_element_id") != target_element
-                    or element_to_identity.get(source_element) is None
-                    or element_to_identity.get(target_element) is None
+                    or source_id is None
+                    or target_id is None
+                    or row.get("source_id") != source_id
+                    or row.get("target_id") != target_id
+                    or row.get("source_owner_id") != self._owner_id
+                    or row.get("target_owner_id") != self._owner_id
                     or not isinstance(edge.get("type"), str) or not edge["type"]
                 ):
                     raise GraphReadNotFoundError("admin graph record was not found")
-                source_record = _decode_record(
-                    row.get("source_record"), expected_type="node", element_id=source_element,
-                )
-                target_record = _decode_record(
-                    row.get("target_record"), expected_type="node", element_id=target_element,
-                )
-                if (
-                    source_record["properties"].get("owner_id") != self._owner_id
-                    or target_record["properties"].get("owner_id") != self._owner_id
-                    or source_record["properties"].get("id") != element_to_identity[source_element]
-                    or target_record["properties"].get("id") != element_to_identity[target_element]
-                ):
-                    raise GraphReadNotFoundError("admin graph record was not found")
                 edge_ids.add(edge_id)
-                source_id = element_to_identity[source_element]
-                target_id = element_to_identity[target_element]
                 relation = edge["type"]
                 edges.append((source_id, relation, target_id))
                 if properties.get("status") is not None:
@@ -443,6 +667,13 @@ class PostgresGraphAdminReadPort:
             latest_idea_briefs=latest_briefs,
         )
         self._raw_only_node_ids = raw_only_node_ids
+        self._family_rows_by_id = family_rows_by_id
+        family_children: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for row in family_rows_by_id.values():
+            parent_id = row.get("supersedes_id")
+            if isinstance(parent_id, str):
+                family_children.setdefault((row["node_type"], parent_id), []).append(row)
+        self._family_children = family_children
         self._cache = payloads, tuple(edges), tuple(legacy)
         return self._cache
 

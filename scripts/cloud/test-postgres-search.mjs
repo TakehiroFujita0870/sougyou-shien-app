@@ -9,7 +9,7 @@ const image = 'public.ecr.aws/supabase/postgres:17.12.0.002';
 const searchSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_search.py', import.meta.url), 'utf8');
 const fetchSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_mcp_read.py', import.meta.url), 'utf8');
 const wanted = new Set([
-  '_SEARCH_CANDIDATES', '_READ_NODE_ROWS', '_READ_NODE_FAMILIES',
+  '_SEARCH_CANDIDATES', '_EXACT_TITLE_CANDIDATES', '_READ_NODE_ROWS', '_READ_NODE_FAMILIES',
   '_READ_ASSERTION_FAMILIES', '_READ_NEIGHBORHOOD_EDGES', '_FETCH_FAMILY',
   '_FETCH_MANY_TARGETS',
 ]);
@@ -167,8 +167,10 @@ try {
     max_depth: '128',
     target_limit: '2',
     seed_limit: '8',
+    candidate_limit: '51',
     row_limit: '2001',
     node_id: "'search-seed'",
+    title: "'Synthetic title'",
   };
   for (const [name, raw] of queries) {
     currentCheck = name;

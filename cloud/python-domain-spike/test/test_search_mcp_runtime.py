@@ -180,6 +180,8 @@ class SearchMcpRuntimeTests(unittest.IsolatedAsyncioTestCase):
             search_mcp_runtime, "PostgresGraphBriefReadService", BriefReader,
         ), patch.object(search_runtime.PostgresGraphSearchPort, "prepare_search", new=prepare_search), patch.object(
             search_runtime.PostgresGraphSearchPort, "finish_search", new=finish_search,
+        ), patch.object(
+            search_runtime.PostgresGraphSearchPort, "exact_title_match", return_value=None,
         ):
             result = await search_mcp_runtime.search_mcp(
                 self.env,

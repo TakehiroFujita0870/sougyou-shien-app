@@ -95,6 +95,11 @@ and pending index keys can be rebuilt after restoring the graph backup: apply
 migration also works with the previous worker during rollout or rollback. A source
 write changes the generation in the same transaction, so the worker can discard
 stale inference results without traversing the graph under the write lock.
+For owner graph auditing, apply `scripts/cloud/graph-audit-cache.sql` after
+the generation migration. A cached page contains the authorized audit metadata.
+Any graph write or scheduled change to relation validity forces a fresh projection.
+Change the projection version when changing its disclosure or ordering rules.
+To roll back the optimization, unset `AUDIT_PROJECTION` on the private Worker.
 The free Worker expands the top eight fused lexical and vector candidates by up
 to two graph hops. This limits CPU per request. Shareability and currentness
 are rechecked after reranking, before returning results.

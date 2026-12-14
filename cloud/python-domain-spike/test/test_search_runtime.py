@@ -13,6 +13,7 @@ from nebula.founder_graph_read import (
     GraphReadError,
     GraphReadNotFoundError,
     GraphReadUnavailableError,
+    NodeView,
     SearchPage,
 )
 
@@ -98,13 +99,27 @@ class SearchRuntimeTests(unittest.IsolatedAsyncioTestCase):
         )
         self.prepare_calls = []
         self.finish_calls = []
+        self.exact_title_view = None
+        self.exact_title_calls = []
 
-        def prepare(port, query, *, owner_id, embedding, limit=20, cursor=None, timeout_ms=1000):
+        def exact_title(port, query, *, owner_id, lexical_query):
+            self.assertEqual(self.database.active, 1)
+            self.exact_title_calls.append((query, owner_id, lexical_query))
+            self.events.append("exact-title")
+            return self.exact_title_view
+
+        def prepare(
+            port, query, *, owner_id, embedding, limit=20, cursor=None, timeout_ms=1000,
+            exclude_result_ids=(), expansion_seed_ids=(),
+        ):
             self.assertEqual(self.database.active, 1)
             self.assertEqual(port._query_tokenizer(query), LEXICAL_QUERY)
             self.assertEqual(port._fetch_rows("prepare", {"owner_id": owner_id}), ({"value": "ok"},))
             self.events.append("prepare")
-            self.prepare_calls.append((query, owner_id, tuple(embedding), limit, cursor, timeout_ms))
+            self.prepare_calls.append((
+                query, owner_id, tuple(embedding), limit, cursor, timeout_ms,
+                tuple(exclude_result_ids), tuple(expansion_seed_ids),
+            ))
             return self.prepared
 
         def finish(port, prepared, *, rerank_scores, timeout_ms=1000):
@@ -115,12 +130,15 @@ class SearchRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.finish_calls.append((prepared, rerank_scores, timeout_ms))
             return self.page
 
+        self.exact_patch = patch.object(PostgresGraphSearchPort, "exact_title_match", new=exact_title)
         self.prepare_patch = patch.object(PostgresGraphSearchPort, "prepare_search", new=prepare)
         self.finish_patch = patch.object(PostgresGraphSearchPort, "finish_search", new=finish)
+        self.exact_patch.start()
         self.prepare_patch.start()
         self.finish_patch.start()
         self.addCleanup(self.prepare_patch.stop)
         self.addCleanup(self.finish_patch.stop)
+        self.addCleanup(self.exact_patch.stop)
 
     async def run_search(self, env=None, **kwargs):
         defaults = {
@@ -148,7 +166,7 @@ class SearchRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([write for write in self.database.transactions], [False, False])
         self.assertEqual(self.events, [
             ("ai", search_runtime.MODEL_IDS["query_embedding"]),
-            "db-open", "prepare", "db-close",
+            "db-open", "exact-title", "prepare", "db-close",
             ("ai", search_runtime.MODEL_IDS["context_reranker"]),
             "db-open", "finish", "db-close",
         ])
@@ -233,6 +251,46 @@ class SearchRuntimeTests(unittest.IsolatedAsyncioTestCase):
             await self.run_search()
         self.assertEqual(len(self.ai.calls), 1)
         self.assertEqual(self.database.transactions, [False])
+
+    async def test_unique_exact_title_returns_canonical_hit_without_rerank_or_graph_expansion(self):
+        self.exact_title_view = NodeView(
+            "fresh-idea", "idea", OWNER, QUERY, "Synthetic title summary", "active", 1,
+            {"egress_policy": "shareable", "title": QUERY},
+        )
+
+        result = await self.run_search(query=QUERY)
+
+        self.assertIsInstance(result, SearchPage)
+        self.assertEqual([hit.node.id for hit in result.hits], ["fresh-idea"])
+        self.assertEqual(result.hits[0].path, ())
+        self.assertEqual(result.next_cursor, "1")
+        self.assertEqual(len(self.ai.calls), 1)
+        self.assertEqual(self.ai.calls[0][0], search_runtime.MODEL_IDS["query_embedding"])
+        self.assertEqual(self.database.transactions, [False])
+        self.assertEqual(self.events, [
+            ("ai", search_runtime.MODEL_IDS["query_embedding"]),
+            "db-open", "exact-title", "db-close",
+        ])
+
+    async def test_exact_title_continuation_uses_hybrid_page_without_repeating_exact_hit(self):
+        self.exact_title_view = NodeView(
+            "fresh-idea", "idea", OWNER, QUERY, "Synthetic title summary", "active", 1,
+            {"egress_policy": "shareable", "title": QUERY},
+        )
+        self.page = SearchPage((), "3")
+        projected_pages = []
+
+        result = await self.run_search(
+            query=QUERY, cursor="1",
+            result_projector=lambda page, _fetch_rows: projected_pages.append(page) or page,
+        )
+
+        self.assertIs(result, projected_pages[0])
+        self.assertEqual(result.next_cursor, "4")
+        self.assertEqual(self.prepare_calls[0][4], "0")
+        self.assertEqual(self.prepare_calls[0][6], ("fresh-idea",))
+        self.assertEqual(self.prepare_calls[0][7], ("fresh-idea",))
+        self.assertEqual(len(self.ai.calls), 2)
 
     async def test_forty_rerank_contexts_are_all_sent_and_all_scores_are_kept(self):
         self.prepared.rerank_contexts = tuple(f"context {index}" for index in range(40))
