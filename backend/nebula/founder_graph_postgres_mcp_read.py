@@ -62,8 +62,40 @@ FROM family
 CROSS JOIN LATERAL (SELECT family.record->'properties' p) props
 LIMIT %(row_limit)s
 """
+_FETCH_MANY_TARGETS = """
+WITH requested(seed_id) AS (
+  SELECT DISTINCT input.seed_id
+  FROM unnest(%(node_ids)s::text[]) AS input(seed_id)
+), targets AS (
+  SELECT requested.seed_id, target.element_id
+  FROM requested
+  CROSS JOIN LATERAL (
+    SELECT element_id FROM nebula_graph.base_nodes
+    WHERE record->'properties'->>'owner_id' = %(owner_id)s
+      AND record->'properties'->>'id' = requested.seed_id
+    ORDER BY element_id
+    LIMIT %(target_limit)s
+  ) target
+)
+SELECT targets.seed_id, current.element_id,
+       current.record->'labels' AS labels,
+       props.p->>'id' AS id, props.p->>'owner_id' AS owner_id,
+       props.p->>'node_type' AS node_type, props.p->>'status' AS status,
+       CASE WHEN props.p->>'revision' ~ '^[0-9]{1,9}$' THEN (props.p->>'revision')::integer END AS revision,
+       props.p->>'supersedes_id' AS supersedes_id,
+       props.p->>'egress_policy' AS egress_policy,
+       props.p->>'payload_json' AS payload_json,
+       0 AS depth
+FROM targets
+JOIN nebula_graph.read_nodes current USING (element_id)
+CROSS JOIN LATERAL (SELECT current.record->'properties' p) props
+ORDER BY targets.seed_id, current.element_id
+"""
 _MAX_FAMILY_DEPTH = 128
 _MAX_FAMILY_ROWS = 1000
+_MAX_FETCH_MANY_IDS = 50
+_MAX_FETCH_MANY_TARGETS = 2
+_FAMILY_NODE_TYPES = frozenset({NodeType.IDEA.value, NodeType.ASSET.value, NodeType.PERSON.value})
 _NOT_FOUND = "node was not found"
 
 
@@ -110,6 +142,74 @@ class PostgresGraphReadPort:
             }))
         except Exception as error:
             raise GraphReadUnavailableError("Postgres graph read is unavailable") from error
+        return self._decode_family(rows, identifier, owner)
+
+    def fetch_many(self, node_ids: Sequence[str], *, owner_id: str) -> dict[str, NodeView]:
+        """Fetch up to 50 owner-scoped nodes with the same strict family checks as ``fetch``.
+
+        IDs whose individual family is missing, stale, private, or malformed are
+        omitted, matching callers that treat ``fetch`` not-found as a skipped hit.
+        Database failures still fail the whole batch as unavailable.
+        """
+        try:
+            owner = _owner(owner_id)
+        except ValueError:
+            raise GraphReadError("owner_id is required") from None
+        if owner != self._owner_id:
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        if not isinstance(node_ids, Sequence) or isinstance(node_ids, (str, bytes)):
+            raise GraphReadError("node_ids must be a bounded sequence")
+        if len(node_ids) > _MAX_FETCH_MANY_IDS:
+            raise GraphReadError("node_ids exceed the bounded read limit")
+        identifiers: list[str] = []
+        seen: set[str] = set()
+        for node_id in node_ids:
+            if not isinstance(node_id, str) or not node_id.strip() or len(node_id) > 200:
+                raise GraphReadError("node id must be a non-empty string of at most 200 characters")
+            identifier = node_id.strip()
+            if identifier not in seen:
+                identifiers.append(identifier)
+                seen.add(identifier)
+        if not identifiers:
+            return {}
+
+        try:
+            rows = tuple(self._fetch_rows(_FETCH_MANY_TARGETS, {
+                "owner_id": owner,
+                "node_ids": identifiers,
+                "target_limit": _MAX_FETCH_MANY_TARGETS,
+            }))
+        except Exception as error:
+            raise GraphReadUnavailableError("Postgres graph read is unavailable") from error
+        if len(rows) > len(identifiers) * _MAX_FETCH_MANY_TARGETS:
+            raise GraphReadUnavailableError("Postgres graph read exceeded its batch bound")
+
+        targets: dict[str, list[Mapping[str, Any]]] = {identifier: [] for identifier in identifiers}
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise GraphReadNotFoundError(_NOT_FOUND)
+            seed_id = row.get("seed_id")
+            if not isinstance(seed_id, str) or seed_id not in targets:
+                raise GraphReadNotFoundError(_NOT_FOUND)
+            targets[seed_id].append(row)
+
+        views: dict[str, NodeView] = {}
+        for identifier, target_rows in targets.items():
+            if not target_rows:
+                continue
+            if any(row.get("node_type") in _FAMILY_NODE_TYPES for row in target_rows):
+                try:
+                    views[identifier] = self.fetch(identifier, owner_id=owner)
+                except GraphReadNotFoundError:
+                    continue
+                continue
+            try:
+                views[identifier] = self._decode_family(tuple(target_rows), identifier, owner)
+            except GraphReadNotFoundError:
+                continue
+        return views
+
+    def _decode_family(self, rows: Sequence[Mapping[str, Any]], identifier: str, owner: str) -> NodeView:
         if len(rows) > _MAX_FAMILY_ROWS:
             raise GraphReadNotFoundError(_NOT_FOUND)
         if not rows or any(not isinstance(row, Mapping) for row in rows):
