@@ -246,6 +246,25 @@ def test_prepare_expands_hybrid_seed_with_the_shared_two_hop_projection() -> Non
     assert tx.calls and all("%(owner_id)s" in sql or "search_candidates" in sql for sql, _ in tx.calls)
 
 
+def test_exact_title_continuation_keeps_the_exact_node_as_an_expansion_seed():
+    seed, middle, leaf = _nodes()
+    tx = _SyntheticTransaction(
+        (seed, middle, leaf),
+        (_stored_edge(seed, middle), _stored_edge(middle, leaf)),
+        seed.id,
+    )
+
+    page, candidate_rows = tx.port._search_page(
+        "Founder seed", owner_id=OWNER, embedding=[0.0] * 1024,
+        limit=10, cursor="0", timeout_ms=1_000,
+        exclude_result_ids=(seed.id,),
+    )
+
+    assert [row["node_id"] for row in candidate_rows] == [seed.id]
+    assert [hit.node.id for hit in page.hits] == [middle.id, leaf.id]
+    assert page.hits[0].path == (seed.id, RelationType.DERIVED_FROM.value, middle.id)
+
+
 def test_exact_title_fast_path_requires_one_current_shareable_canonical_match():
     assert "with lexical_candidates as materialized" in _EXACT_TITLE_CANDIDATES
     assert "limit 50" in _EXACT_TITLE_CANDIDATES

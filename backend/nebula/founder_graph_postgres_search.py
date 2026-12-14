@@ -752,11 +752,10 @@ class PostgresGraphSearchPort:
             raise GraphReadUnavailableError("Postgres graph search exceeded its candidate bound")
         candidates = self._validated_candidates(rows, owner_id)
         excluded = frozenset(exclude_result_ids)
-        if excluded:
-            candidates = tuple(
-                (row, view) for row, view in candidates if row["node_id"] not in excluded
-            )
         snapshot, node_views, result_ids = self._hydrate_snapshot(candidates, owner_id)
+        # An exact-title hit remains a hybrid seed so its connected topic
+        # matches are available on continuation; it is suppressed only as a
+        # visible result because the first page already returned it.
         result_ids.difference_update(excluded)
         scores = {row["node_id"]: float(row["score"]) for row, _view in candidates}
         page = GraphReadService.expand_ranked_candidates(
