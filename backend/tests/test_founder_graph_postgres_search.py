@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
 
@@ -175,6 +176,42 @@ def _nodes() -> tuple[Idea, Idea, Idea]:
         Idea(owner_id=OWNER, id="middle", title="Bridge idea", egress_policy=EgressPolicy.SHAREABLE),
         Idea(owner_id=OWNER, id="leaf", title="Related idea", egress_policy=EgressPolicy.SHAREABLE),
     )
+
+
+def test_fetch_grounded_assertion_checks_both_endpoints_and_the_current_brief(monkeypatch):
+    from test_founder_graph_relation_assertion_write import _setup
+
+    _, original_idea, original_claim, _, brief, original_assertion = _setup()
+    idea = replace(original_idea, owner_id=OWNER)
+    claim = replace(original_claim, owner_id=OWNER)
+    quote = "Markdown section 1"
+    start = brief.report_markdown.index(quote)
+    brief = replace(brief, owner_id=OWNER)
+    assertion = replace(
+        original_assertion, owner_id=OWNER, status="proposed", basis="brief_hypothesis",
+        evidence_ids=(), based_on_brief_revision=brief.revision,
+        based_on_brief_quote_start=start, based_on_brief_quote_end=start + len(quote),
+    )
+    edges = []
+    for endpoint, label in ((idea, "ASSERTS_FROM"), (claim, "ASSERTS_TO")):
+        edge = _stored_edge(assertion, endpoint)
+        edge["edge_record"]["type"] = label
+        edges.append(edge)
+    tx = _SyntheticTransaction((idea, claim, assertion), tuple(edges), idea.id)
+    monkeypatch.setattr(tx.port._briefs, "_read_brief_history", lambda owner, root: (brief,))
+    step = tx.port.fetch_relation_assertion(assertion.id, owner_id=OWNER)
+    assert (step.source_id, step.target_id, step.support_quote) == (idea.id, claim.id, quote)
+    assert (step.status, step.basis) == ("proposed", "brief_hypothesis")
+    for key, owner in ((assertion.id, "foreign"), ("missing", OWNER), (idea.id, OWNER)):
+        with pytest.raises(GraphReadNotFoundError):
+            tx.port.fetch_relation_assertion(key, owner_id=owner)
+    tx.rows[claim.id] = _stored_node(replace(claim, egress_policy=EgressPolicy.LOCAL_ONLY))
+    with pytest.raises(GraphReadNotFoundError):
+        tx.port.fetch_relation_assertion(assertion.id, owner_id=OWNER)
+    tx.rows[claim.id] = _stored_node(claim)
+    edges[0]["edge_record"]["start_node_element_id"] = "unrelated"
+    with pytest.raises(GraphReadNotFoundError):
+        tx.port.fetch_relation_assertion(assertion.id, owner_id=OWNER)
 
 
 def test_prepare_expands_hybrid_seed_with_the_shared_two_hop_projection() -> None:

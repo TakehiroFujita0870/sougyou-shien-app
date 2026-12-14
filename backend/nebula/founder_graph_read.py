@@ -624,13 +624,16 @@ class GraphReadService:
         )
 
     def fetch_relation_assertion(self, node_id: str, *, owner_id: str) -> RelationPathStep:
-        snapshot = self._writes.read_snapshot()
+        return self.relation_assertion_from_snapshot(self._writes.read_snapshot(), node_id, owner_id=owner_id)
+
+    @classmethod
+    def relation_assertion_from_snapshot(cls, snapshot: GraphReadSnapshot, node_id: str, *, owner_id: str) -> RelationPathStep:
         nodes = {node.id: node for node in snapshot.nodes}
         assertion = nodes.get(node_id)
         if not isinstance(assertion, RelationAssertion) or assertion.owner_id != owner_id:
             raise GraphReadNotFoundError("node was not found")
         adjacency: dict[str, list[tuple[str, RelationPathStep]]] = {}
-        self._add_formal_assertion_edges(
+        cls._add_formal_assertion_edges(
             adjacency, snapshot, nodes, owner_id, datetime.now(timezone.utc), monotonic(), 30_000,
         )
         for neighbors in adjacency.values():
