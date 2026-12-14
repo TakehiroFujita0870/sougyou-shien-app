@@ -789,7 +789,16 @@ class PostgresGraphSearchPort:
         return owner, normalized_query, tuple(float(value) for value in embedding)
 
     def _hydrate_snapshot(self, candidates, owner):
-        if not candidates:
+        return self._hydrate_ids(tuple(row["node_id"] for row, _view in candidates), owner)
+
+    def fetch_relation_assertion(self, node_id: str, *, owner_id: str):
+        if owner_id != self._owner_id:
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        snapshot, _, _ = self._hydrate_ids((node_id,), owner_id, assertion_only=True)
+        return GraphReadService.relation_assertion_from_snapshot(snapshot, node_id, owner_id=owner_id)
+
+    def _hydrate_ids(self, seed_ids, owner, *, assertion_only=False):
+        if not seed_ids:
             return GraphReadSnapshot((), (), (), (), ()), {}, set()
         records: dict[str, _Record] = {}
         edge_rows: dict[str, Mapping[str, Any]] = {}
@@ -895,6 +904,11 @@ class PostgresGraphSearchPort:
                 # even when both endpoint nodes belong to this owner.
                 if parsed_edge.properties.get("owner_id") not in (None, owner):
                     continue
+                if (
+                    parsed_edge.envelope.get("start_node_element_id") != row.get("source_element_id")
+                    or parsed_edge.envelope.get("end_node_element_id") != row.get("target_element_id")
+                ):
+                    continue
                 try:
                     source_record = _record(
                         row.get("source_record"), expected_type="node",
@@ -924,15 +938,18 @@ class PostgresGraphSearchPort:
                     raise GraphReadUnavailableError("Postgres graph search exceeded its edge bound")
             return tuple(accepted_rows)
 
-        seed_ids = tuple(row["node_id"] for row, _view in candidates)
         load_nodes(seed_ids)
+        if assertion_only:
+            assertion = records.get(seed_ids[0])
+            if assertion is None or assertion.node_type != NodeType.RELATION_ASSERTION.value:
+                raise GraphReadNotFoundError(_NOT_FOUND)
         load_families(seed_ids)
 
         # Walk at most two graph hops. RelationAssertions are treated as one
         # semantic hop by reading their canonical endpoint IDs from the stored
         # payload; their validity is decided later by GraphReadService.
         frontier = set(seed_ids)
-        for _depth in range(2):
+        for _depth in range(0 if assertion_only else 2):
             next_frontier: set[str] = set()
             rows = load_edges(
                 sorted(frontier), edge_types=_SEARCHABLE_EDGE_TYPES | _ASSERTION_EDGE_TYPES,
@@ -1055,7 +1072,7 @@ class PostgresGraphSearchPort:
             except GraphReadNotFoundError:
                 # Invalid proof rows make their RelationAssertion fail closed;
                 # malformed seed/endpoint rows cannot enter search results.
-                if record.node_type == NodeType.RELATION_ASSERTION.value:
+                if not assertion_only and record.node_type == NodeType.RELATION_ASSERTION.value:
                     continue
                 raise
             if identity in decoded:

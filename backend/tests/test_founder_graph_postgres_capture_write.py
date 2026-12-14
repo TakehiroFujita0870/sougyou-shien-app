@@ -313,7 +313,9 @@ def test_mcp_capture_idea_appends_exact_domain_payload_and_runtime_retry_is_atom
     assert sum("SourceRevision" in row["labels"] for row in rows) == 1
     assert sum("ContentChunk" in row["labels"] for row in rows) == len(receipt.content_chunk_ids)
     assert sum("FounderGraphAudit" in row["labels"] for row in rows) == 1
-    assert len(cursor.runtime_relationships) == 0
+    assert sorted(item["record"]["type"] for item in cursor.runtime_relationships) == sorted([
+        "CURRENT_SOURCE_REVISION", "HAS_SOURCE_REVISION", *(["HAS_CHUNK"] * len(receipt.content_chunk_ids)),
+    ])
     before = _counts(cursor)
 
     replay = surface.call("capture_idea", args, owner_id=OWNER)
