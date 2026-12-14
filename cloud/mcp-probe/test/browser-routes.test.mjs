@@ -8,6 +8,7 @@ import { FOUNDER_GRAPH_MCP_MODE } from "../src/mcp-mode.mjs";
 const ORIGIN = "https://nebula.example.test";
 const NOW = 1_800_000_000_000;
 const workerConfig = JSON.parse(await readFile(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
+const developerVarsExample = await readFile(new URL("../.dev.vars.example", import.meta.url), "utf8");
 
 function fakeKv() {
   const values = new Map();
@@ -99,11 +100,12 @@ test("reserved browser callback cannot be claimed by dynamic clients", () => {
   assert.equal(hasReservedBrowserRedirect({ redirect_uris: "invalid" }, ORIGIN), false);
 });
 
-test("Worker config runs the auth gateway first and binds only the private domain API", () => {
+test("Worker config selects production Founder Graph mode and binds the private domain API", () => {
   assert.deepEqual(workerConfig.assets, { directory: "../../dist", binding: "ASSETS", run_worker_first: true });
   assert.deepEqual(workerConfig.services, [{ binding: "DOMAIN_API", service: "nebula-domain-spike" }]);
   assert.equal(workerConfig.vars.BROWSER_APP_ORIGIN, ORIGIN.replace("nebula.example.test", "nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev"));
-  assert.equal("NEBULA_MCP_MODE" in workerConfig.vars, false);
+  assert.equal(workerConfig.vars.NEBULA_MCP_MODE, FOUNDER_GRAPH_MCP_MODE);
+  assert.doesNotMatch(developerVarsExample, /^NEBULA_MCP_MODE=/m);
 });
 
 test("browser consent copy names GitHub profile verification and omits private client metadata", async () => {
