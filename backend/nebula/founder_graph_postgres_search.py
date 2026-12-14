@@ -32,6 +32,7 @@ from .founder_graph import (
     Source,
     SourceRevision,
 )
+from .founder_graph_read_contract import NON_CURRENT_STATUSES
 from .founder_graph_neo4j_read import (
     Neo4jGraphReadService,
     _INTERNAL_GRAPH_EDGES,
@@ -145,10 +146,12 @@ with target_nodes as materialized (
   select edge.element_id
   from target_nodes selected
   join nebula_graph.read_relationships edge on edge.source_element_id = selected.element_id
+  where edge.record->>'type' = any(%(edge_types)s::text[])
   union
   select edge.element_id
   from target_nodes selected
   join nebula_graph.read_relationships edge on edge.target_element_id = selected.element_id
+  where edge.record->>'type' = any(%(edge_types)s::text[])
 )
 select edge.element_id as edge_element_id, edge.source_element_id,
        edge.target_element_id, edge.record as edge_record,
@@ -160,6 +163,7 @@ join nebula_graph.read_nodes source on source.element_id = edge.source_element_i
 join nebula_graph.read_nodes target on target.element_id = edge.target_element_id
 where source.record->'properties'->>'owner_id' = %(owner_id)s
   and target.record->'properties'->>'owner_id' = %(owner_id)s
+  and edge.record->>'type' = any(%(edge_types)s::text[])
 order by edge.element_id
 limit %(row_limit)s
 """
@@ -392,19 +396,24 @@ def _decode_assertion_record(record: _Record, owner: str) -> RelationAssertion:
     return _decode_assertion(row, owner_id=owner)
 
 
-def _decode_node(record: _Record, owner: str) -> tuple[Any, NodeView]:
+def _decode_node(
+    record: _Record, owner: str, *, allow_noncurrent_history: bool = False,
+) -> tuple[Any, NodeView | None]:
     if record.owner_id != owner or not record.id:
         raise GraphReadNotFoundError(_NOT_FOUND)
     row = _node_row(record)
     payload = parse_node_payload(row)
     PostgresGraphReadPort._validate_row(row, payload, owner)
     try:
-        view = node_view_from_row(row, owner_id=owner, strict=True)
+        # Hidden history is still needed to validate the current revision
+        # endpoint. It has no public view or result id, but remains in the
+        # canonical typed snapshot so omission cannot resurrect an old node.
+        view = node_view_from_row(
+            row, owner_id=owner, strict=not allow_noncurrent_history,
+        )
     except GraphReadError:
         raise GraphReadNotFoundError(_NOT_FOUND) from None
-    if view is None:
-        raise GraphReadNotFoundError(_NOT_FOUND)
-    kind = view.node_type
+    kind = view.node_type if view is not None else row.get("node_type")
     if kind == NodeType.IDEA.value:
         node = PostgresGraphReadPort._decode_revision(row, payload, owner)
     elif kind in {NodeType.ASSET.value, NodeType.PERSON.value}:
@@ -705,10 +714,13 @@ class PostgresGraphSearchPort:
                 raise GraphReadUnavailableError("Postgres graph search returned a relation assertion")
             by_id[node_id] = row
         ordered = sorted(by_id.values(), key=lambda row: (-float(row["score"]), row["node_id"]))
+        current_views = self._fetcher.fetch_many(tuple(by_id), owner_id=owner)
         validated: list[tuple[Mapping[str, Any], NodeView]] = []
         for candidate in ordered:
             try:
-                view = self._fetcher.fetch(candidate["node_id"], owner_id=owner)
+                view = current_views.get(candidate["node_id"])
+                if view is None:
+                    continue
                 projection = McpReadSurface._project_view(view)
                 if (
                     projection is None or view.node_type != candidate.get("node_type")
@@ -776,6 +788,7 @@ class PostgresGraphSearchPort:
             return GraphReadSnapshot((), (), (), (), ()), {}, set()
         records: dict[str, _Record] = {}
         edge_rows: dict[str, Mapping[str, Any]] = {}
+        decoded_edge_endpoints: dict[str, tuple[_Record, Any, NodeView | None]] = {}
 
         def add_record(record: _Record) -> None:
             if record.owner_id != owner or not record.id:
@@ -824,29 +837,75 @@ class PostgresGraphSearchPort:
             for record in family_records:
                 add_record(record)
 
-        def load_edges(node_ids: Sequence[str]) -> tuple[Mapping[str, Any], ...]:
+        def load_edges(
+            node_ids: Sequence[str], *, edge_types: Sequence[str] | frozenset[str],
+        ) -> tuple[Mapping[str, Any], ...]:
             ids = tuple(dict.fromkeys(item for item in node_ids if isinstance(item, str) and item))
-            if not ids:
+            allowed_edge_types = frozenset(edge_types)
+            if not ids or not allowed_edge_types:
                 return ()
             rows = _query_rows(self._fetch_rows, _READ_NEIGHBORHOOD_EDGES, {
-                "owner_id": owner, "node_ids": list(ids), "row_limit": _MAX_SNAPSHOT_EDGES + 1,
+                "owner_id": owner, "node_ids": list(ids),
+                "edge_types": sorted(allowed_edge_types),
+                "row_limit": _MAX_SNAPSHOT_EDGES + 1,
             })
             if len(rows) > _MAX_SNAPSHOT_EDGES:
                 raise GraphReadUnavailableError("Postgres graph search exceeded its edge bound")
             accepted_rows: list[Mapping[str, Any]] = []
+
+            def endpoint_is_canonical(record: _Record) -> bool:
+                if record.owner_id != owner or not record.id:
+                    return False
+                prior_record = records.get(record.id)
+                if prior_record is not None and (
+                    prior_record.element_id != record.element_id
+                    or prior_record.envelope != record.envelope
+                ):
+                    raise GraphReadNotFoundError(_NOT_FOUND)
+                cached = decoded_edge_endpoints.get(record.id)
+                if cached is not None:
+                    if (
+                        cached[0].element_id != record.element_id
+                        or cached[0].envelope != record.envelope
+                    ):
+                        raise GraphReadNotFoundError(_NOT_FOUND)
+                    return True
+                try:
+                    node, view = _decode_node(record, owner, allow_noncurrent_history=True)
+                except (GraphReadError, ValueError, TypeError, KeyError):
+                    return False
+                decoded_edge_endpoints[record.id] = (record, node, view)
+                return True
+
             for row in rows:
                 edge_id = row.get("edge_element_id")
                 edge = row.get("edge_record")
                 if not isinstance(edge_id, str) or not edge_id:
                     raise GraphReadNotFoundError(_NOT_FOUND)
                 parsed_edge = _record(edge, expected_type="relationship", element_id=edge_id)
+                if parsed_edge.envelope.get("type") not in allowed_edge_types:
+                    continue
                 # Match the local graph view contract: legacy relationships may
                 # omit owner_id, but an explicitly foreign edge is never used,
                 # even when both endpoint nodes belong to this owner.
                 if parsed_edge.properties.get("owner_id") not in (None, owner):
                     continue
-                source_record = _record(row.get("source_record"), expected_type="node", element_id=row.get("source_element_id"))
-                target_record = _record(row.get("target_record"), expected_type="node", element_id=row.get("target_element_id"))
+                try:
+                    source_record = _record(
+                        row.get("source_record"), expected_type="node",
+                        element_id=row.get("source_element_id"),
+                    )
+                    target_record = _record(
+                        row.get("target_record"), expected_type="node",
+                        element_id=row.get("target_element_id"),
+                    )
+                except GraphReadError:
+                    # A malformed endpoint invalidates this path only. It must
+                    # not turn unrelated, valid search candidates into 404s.
+                    continue
+
+                if not endpoint_is_canonical(source_record) or not endpoint_is_canonical(target_record):
+                    continue
                 add_record(source_record)
                 add_record(target_record)
                 prior = edge_rows.get(edge_id)
@@ -870,7 +929,9 @@ class PostgresGraphSearchPort:
         frontier = set(seed_ids)
         for _depth in range(2):
             next_frontier: set[str] = set()
-            rows = load_edges(sorted(frontier))
+            rows = load_edges(
+                sorted(frontier), edge_types=_SEARCHABLE_EDGE_TYPES | _ASSERTION_EDGE_TYPES,
+            )
             for row in rows:
                 edge = _record(row["edge_record"], expected_type="relationship", element_id=row["edge_element_id"])
                 edge_type = edge.envelope.get("type")
@@ -881,6 +942,8 @@ class PostgresGraphSearchPort:
                     raise GraphReadNotFoundError(_NOT_FOUND)
                 if edge_type in _ASSERTION_EDGE_TYPES:
                     assertion = source if source.node_type == NodeType.RELATION_ASSERTION.value else target
+                    if assertion.properties.get("status") in NON_CURRENT_STATUSES:
+                        continue
                     endpoint_id = target_id if assertion is source else source_id
                     if assertion.node_type != NodeType.RELATION_ASSERTION.value:
                         continue
@@ -897,6 +960,8 @@ class PostgresGraphSearchPort:
                     if (
                         source.properties.get("egress_policy") == EgressPolicy.SHAREABLE.value
                         and target.properties.get("egress_policy") == EgressPolicy.SHAREABLE.value
+                        and source.properties.get("status") not in NON_CURRENT_STATUSES
+                        and target.properties.get("status") not in NON_CURRENT_STATUSES
                     ):
                         if source_id in frontier:
                             next_frontier.add(target_id)
@@ -971,13 +1036,17 @@ class PostgresGraphSearchPort:
             *(record.id for record in assertion_records), *dependency_ids,
         ]))
         if structural_ids:
-            load_edges(structural_ids)
+            load_edges(structural_ids, edge_types=_STRUCTURAL_EDGE_TYPES)
 
         decoded: dict[str, Any] = {}
         node_views: dict[str, NodeView] = {}
         for identity, record in records.items():
             try:
-                node, view = _decode_node(record, owner)
+                cached = decoded_edge_endpoints.get(identity)
+                if cached is not None and cached[0].envelope == record.envelope:
+                    node, view = cached[1], cached[2]
+                else:
+                    node, view = _decode_node(record, owner, allow_noncurrent_history=True)
             except GraphReadNotFoundError:
                 # Invalid proof rows make their RelationAssertion fail closed;
                 # malformed seed/endpoint rows cannot enter search results.

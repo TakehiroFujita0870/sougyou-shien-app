@@ -16,21 +16,28 @@ from nebula.founder_graph import (
     Status,
 )
 from nebula.founder_graph_neo4j_codec import node_properties
-from nebula.founder_graph_postgres_mcp_read import _MAX_FAMILY_DEPTH, _MAX_FAMILY_ROWS
+from nebula.founder_graph_postgres_mcp_read import _FETCH_MANY_TARGETS, _MAX_FAMILY_DEPTH, _MAX_FAMILY_ROWS
 from nebula.founder_graph_postgres_search import (
     PostgresGraphSearchPort,
     _FETCH_FAMILY,
+    _decode_node,
     _READ_ASSERTION_FAMILIES,
     _READ_NEIGHBORHOOD_EDGES,
     _READ_NODE_FAMILIES,
     _READ_NODE_ROWS,
     _SEARCH_CANDIDATES,
+    _record,
     _record_from_row,
     _validate_revision_family_depth,
     public_search_hash,
     public_search_text,
 )
-from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError, GraphReadUnavailableError
+from nebula.founder_graph_read import (
+    GraphReadError,
+    GraphReadNotFoundError,
+    GraphReadService,
+    GraphReadUnavailableError,
+)
 
 
 OWNER = "owner-search-fixture"
@@ -134,6 +141,11 @@ class _SyntheticTransaction:
         self.calls.append((sql, parameters))
         if sql == _SEARCH_CANDIDATES:
             return list(self.candidate_rows)
+        if sql == _FETCH_MANY_TARGETS:
+            return [
+                {"seed_id": key, **_fetch_family_row(self.nodes[key], self.rows[key]["element_id"])}
+                for key in parameters["node_ids"] if key in self.nodes
+            ]
         if sql == _FETCH_FAMILY:
             node = self.nodes.get(parameters["node_id"])
             return [] if node is None else [_fetch_family_row(node, self.rows[node.id]["element_id"])]
@@ -187,7 +199,7 @@ def test_prepare_expands_hybrid_seed_with_the_shared_two_hop_projection() -> Non
     assert tx.calls and all("%(owner_id)s" in sql or "search_candidates" in sql for sql, _ in tx.calls)
 
 
-def test_foreign_structural_edge_is_rejected_but_canonical_legacy_edge_is_allowed() -> None:
+def test_internal_structural_edges_are_excluded_from_neighborhood_expansion() -> None:
     nodes = _nodes()[:2]
     edge = _stored_edge(nodes[0], nodes[1])
     edge["edge_record"]["type"] = "HAS_CHUNK"
@@ -205,9 +217,13 @@ def test_foreign_structural_edge_is_rejected_but_canonical_legacy_edge_is_allowe
     legacy_edge["edge_record"]["properties"].pop("owner_id")
     legacy_tx = _SyntheticTransaction(nodes, (legacy_edge,), nodes[0].id)
     legacy_candidates = legacy_tx.port._validated_candidates(legacy_tx.candidate_rows, OWNER)
-    legacy_snapshot, _legacy_views, _ = legacy_tx.port._hydrate_snapshot(legacy_candidates, OWNER)
+    legacy_snapshot, legacy_views, _ = legacy_tx.port._hydrate_snapshot(legacy_candidates, OWNER)
 
-    assert legacy_snapshot.structural_edges == (("seed", "HAS_CHUNK", "middle"),)
+    assert legacy_snapshot.structural_edges == ()
+    assert nodes[1].id not in legacy_views
+    neighborhood_calls = [params for sql, params in legacy_tx.calls if sql == _READ_NEIGHBORHOOD_EDGES]
+    assert neighborhood_calls
+    assert all("HAS_CHUNK" not in params["edge_types"] for params in neighborhood_calls)
 
 
 def test_foreign_semantic_edge_does_not_traverse_to_its_target() -> None:
@@ -350,6 +366,7 @@ def test_search_hydration_uses_indexed_stable_id_lookups_and_deduplicated_edge_i
     assert "target.record as target_record" not in candidate_ids_sql
     assert edge_sql.count("join nebula_graph.read_nodes source") == 1
     assert edge_sql.count("join nebula_graph.read_nodes target") == 1
+    assert edge_sql.count("edge.record->>'type' = any(%(edge_types)s::text[])") == 3
     assert edge_sql.index("where source.record->'properties'->>'owner_id'") < edge_sql.index(
         "order by edge.element_id"
     )
