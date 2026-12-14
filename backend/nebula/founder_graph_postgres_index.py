@@ -14,7 +14,6 @@ from .founder_graph_postgres_search import (
     PostgresGraphSearchPort,
     _EMBEDDING_MODEL,
     _READ_NODE_ROWS,
-    _record_from_row,
     public_search_hash,
     public_search_text,
 )
@@ -88,6 +87,17 @@ _SOURCE_GENERATION = """
 SELECT generation
 FROM nebula_graph.search_source_generation
 WHERE owner_id=%(owner_id)s
+"""
+_INDEX_NODE_IDENTITY = """
+SELECT n.element_id,
+       n.record->'properties'->>'id' AS node_id,
+       n.record->'properties'->>'owner_id' AS owner_id,
+       n.record->'properties'->>'node_type' AS node_type
+FROM nebula_graph.base_nodes n
+WHERE n.record->'properties'->>'owner_id'=%(owner_id)s
+  AND n.record->'properties'->>'id'=%(node_id)s
+ORDER BY n.element_id
+LIMIT 2
 """
 _LOCK_SOURCE_GENERATION = """
 SELECT nebula_graph.lock_search_source_generation(%(owner_id)s) AS generation
@@ -260,7 +270,27 @@ class PostgresGraphIndexPort:
         self._cursor = cursor
         self._fetch_rows = fetch_rows
         self.owner_id = owner_id.strip()
-        self._search = PostgresGraphSearchPort(fetch_rows, owner_id=self.owner_id)
+        self._node_row_cache: dict[tuple[str, tuple[str, ...], int], tuple[Mapping[str, Any], ...]] = {}
+        self._search = PostgresGraphSearchPort(self._search_fetch_rows, owner_id=self.owner_id)
+
+    def _search_fetch_rows(self, sql: str, params: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+        if sql != _READ_NODE_ROWS:
+            return self._fetch_rows(sql, params)
+        node_ids = params.get("node_ids")
+        row_limit = params.get("row_limit")
+        if (
+            not isinstance(node_ids, (list, tuple))
+            or any(not isinstance(node_id, str) for node_id in node_ids)
+            or type(row_limit) is not int
+        ):
+            return self._fetch_rows(sql, params)
+        key = (self.owner_id, tuple(node_ids), row_limit)
+        cached = self._node_row_cache.get(key)
+        if cached is not None:
+            return cached
+        rows = tuple(self._fetch_rows(sql, params))
+        self._node_row_cache[key] = rows
+        return rows
 
     def claim_ready(
         self,
@@ -330,6 +360,7 @@ class PostgresGraphIndexPort:
         ):
             raise GraphIndexInvalidRequest()
         identifier = node_id.strip()
+        self._node_row_cache.clear()
         try:
             view = self._search._fetcher.fetch(identifier, owner_id=self.owner_id)
             if (
@@ -337,20 +368,22 @@ class PostgresGraphIndexPort:
                 or McpReadSurface._project_view(view) is None
             ):
                 return IndexPreparation(None, False)
-            rows = tuple(self._fetch_rows(_READ_NODE_ROWS, {
+            rows = tuple(self._fetch_rows(_INDEX_NODE_IDENTITY, {
                 "owner_id": self.owner_id,
-                "node_ids": [identifier],
-                "row_limit": 2,
+                "node_id": identifier,
             }))
             if len(rows) != 1 or not isinstance(rows[0], Mapping):
                 return IndexPreparation(None, False)
-            record = _record_from_row(rows[0])
+            identity = _row_mapping(rows[0], ("element_id", "node_id", "owner_id", "node_type"))
             if (
-                record.id != identifier or record.owner_id != self.owner_id
-                or record.node_type != view.node_type
+                not isinstance(identity.get("element_id"), str) or not identity["element_id"]
+                or identity.get("node_id") != identifier or identity.get("owner_id") != self.owner_id
+                or identity.get("node_type") != view.node_type
             ):
                 return IndexPreparation(None, False)
-            if record.node_type in {NodeType.IDEA.value, NodeType.ASSET.value}:
+            if view.node_type == NodeType.RELATION_ASSERTION.value:
+                return IndexPreparation(None, False)
+            if view.node_type in {NodeType.IDEA.value, NodeType.ASSET.value}:
                 # The strict MCP fetch above has already validated owner scope,
                 # immutable revision lineage, currentness, and status. These
                 # node types can be indexed from that canonical one-node view;
@@ -379,7 +412,7 @@ class PostgresGraphIndexPort:
                 return IndexPreparation(None, False)
             document = IndexDocument(
                 owner_id=self.owner_id,
-                element_id=record.element_id,
+                element_id=identity["element_id"],
                 node_id=identifier,
                 node_type=projected_view.node_type,
                 search_text=search_text,

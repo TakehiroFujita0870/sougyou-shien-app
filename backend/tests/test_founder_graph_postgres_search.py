@@ -12,24 +12,33 @@ from nebula.founder_graph import (
     NodeType,
     RelationType,
     Relationship,
+    Source,
+    SourceRevision,
     Status,
 )
 from nebula.founder_graph_neo4j_codec import node_properties
-from nebula.founder_graph_postgres_mcp_read import _MAX_FAMILY_DEPTH, _MAX_FAMILY_ROWS
+from nebula.founder_graph_postgres_mcp_read import _FETCH_MANY_TARGETS, _MAX_FAMILY_DEPTH, _MAX_FAMILY_ROWS
 from nebula.founder_graph_postgres_search import (
     PostgresGraphSearchPort,
     _FETCH_FAMILY,
+    _decode_node,
     _READ_ASSERTION_FAMILIES,
     _READ_NEIGHBORHOOD_EDGES,
     _READ_NODE_FAMILIES,
     _READ_NODE_ROWS,
     _SEARCH_CANDIDATES,
+    _record,
     _record_from_row,
     _validate_revision_family_depth,
     public_search_hash,
     public_search_text,
 )
-from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError, GraphReadUnavailableError
+from nebula.founder_graph_read import (
+    GraphReadError,
+    GraphReadNotFoundError,
+    GraphReadService,
+    GraphReadUnavailableError,
+)
 
 
 OWNER = "owner-search-fixture"
@@ -47,14 +56,14 @@ def test_runtime_can_inject_the_accepted_japanese_word_query_before_sql():
     assert calls[0][1]["query"] == '"福島" OR "小さく" OR "創業"'
 
 
-def _stored_node(node: Idea, element_id: str | None = None) -> dict:
+def _stored_node(node: Idea | Source | SourceRevision, element_id: str | None = None) -> dict:
     identity = element_id or f"archive:{node.id}"
     return {
         "element_id": identity,
         "record": {
             "element_id": identity,
             "record_type": "node",
-            "labels": ["Idea"],
+            "labels": [type(node).__name__],
             "properties": node_properties(node),
         },
     }
@@ -133,6 +142,11 @@ class _SyntheticTransaction:
         self.calls.append((sql, parameters))
         if sql == _SEARCH_CANDIDATES:
             return list(self.candidate_rows)
+        if sql == _FETCH_MANY_TARGETS:
+            return [
+                {"seed_id": key, **_fetch_family_row(self.nodes[key], self.rows[key]["element_id"])}
+                for key in parameters["node_ids"] if key in self.nodes
+            ]
         if sql == _FETCH_FAMILY:
             node = self.nodes.get(parameters["node_id"])
             return [] if node is None else [_fetch_family_row(node, self.rows[node.id]["element_id"])]
@@ -186,7 +200,7 @@ def test_prepare_expands_hybrid_seed_with_the_shared_two_hop_projection() -> Non
     assert tx.calls and all("%(owner_id)s" in sql or "search_candidates" in sql for sql, _ in tx.calls)
 
 
-def test_foreign_structural_edge_is_rejected_but_canonical_legacy_edge_is_allowed() -> None:
+def test_internal_structural_edges_are_excluded_from_neighborhood_expansion() -> None:
     nodes = _nodes()[:2]
     edge = _stored_edge(nodes[0], nodes[1])
     edge["edge_record"]["type"] = "HAS_CHUNK"
@@ -204,9 +218,178 @@ def test_foreign_structural_edge_is_rejected_but_canonical_legacy_edge_is_allowe
     legacy_edge["edge_record"]["properties"].pop("owner_id")
     legacy_tx = _SyntheticTransaction(nodes, (legacy_edge,), nodes[0].id)
     legacy_candidates = legacy_tx.port._validated_candidates(legacy_tx.candidate_rows, OWNER)
-    legacy_snapshot, _legacy_views, _ = legacy_tx.port._hydrate_snapshot(legacy_candidates, OWNER)
+    legacy_snapshot, legacy_views, _ = legacy_tx.port._hydrate_snapshot(legacy_candidates, OWNER)
 
-    assert legacy_snapshot.structural_edges == (("seed", "HAS_CHUNK", "middle"),)
+    assert legacy_snapshot.structural_edges == ()
+    assert nodes[1].id not in legacy_views
+    neighborhood_calls = [params for sql, params in legacy_tx.calls if sql == _READ_NEIGHBORHOOD_EDGES]
+    assert neighborhood_calls
+    assert all("HAS_CHUNK" not in params["edge_types"] for params in neighborhood_calls)
+
+
+def test_search_retains_hidden_revision_for_current_checks_without_returning_it() -> None:
+    old = Idea(
+        owner_id=OWNER, id="old-revision", title="Synthetic old idea",
+        revision=1, status=Status.SUPERSEDED, egress_policy=EgressPolicy.SHAREABLE,
+    )
+    current = Idea(
+        owner_id=OWNER, id="current-revision", title="Synthetic current idea",
+        revision=2, supersedes_id=old.id, egress_policy=EgressPolicy.SHAREABLE,
+    )
+    rows = {node.id: _stored_node(node) for node in (old, current)}
+    family_rows = [
+        {**rows[node.id], "depth": 0} for node in (old, current)
+    ]
+
+    def fetch(sql, params):
+        if sql == _FETCH_FAMILY:
+            node_id = params["node_id"]
+            if node_id not in rows:
+                return []
+            return [
+                _fetch_family_row(node, rows[node.id]["element_id"])
+                for node in (old, current)
+            ]
+        if sql == _READ_NODE_ROWS:
+            return [rows[node_id] for node_id in params["node_ids"] if node_id in rows]
+        if sql == _READ_NODE_FAMILIES:
+            requested = set(params["node_ids"])
+            return family_rows if requested.intersection({old.id, current.id}) else []
+        if sql in {_READ_NEIGHBORHOOD_EDGES, _READ_ASSERTION_FAMILIES}:
+            return []
+        raise AssertionError(f"unexpected synthetic SQL: {sql[:80]}")
+
+    port = PostgresGraphSearchPort(fetch, owner_id=OWNER)
+    old_record = _record(rows[old.id]["record"], expected_type="node", element_id=rows[old.id]["element_id"])
+    with pytest.raises(GraphReadNotFoundError):
+        _decode_node(old_record, OWNER)
+    decoded_old, old_view = _decode_node(old_record, OWNER, allow_noncurrent_history=True)
+    assert decoded_old.id == old.id
+    assert old_view is None
+
+    current_view = port._fetcher.fetch(current.id, owner_id=OWNER)
+    snapshot, node_views, result_ids = port._hydrate_snapshot(
+        (({"node_id": current.id}, current_view),), OWNER,
+    )
+    assert {node.id for node in snapshot.nodes} == {old.id, current.id}
+    assert set(node_views) == {current.id}
+    assert result_ids == {current.id}
+
+    page = GraphReadService.expand_ranked_candidates(
+        snapshot, candidate_scores={current.id: 1.0}, owner_id=OWNER,
+        node_views=node_views, result_node_ids=result_ids,
+    )
+    assert [hit.node.id for hit in page.hits] == [current.id]
+
+
+def test_source_proof_hydration_still_loads_required_internal_edges() -> None:
+    revision = SourceRevision(
+        owner_id=OWNER, id="proof-revision", source_id="proof-source",
+        content="Synthetic source text", egress_policy=EgressPolicy.SHAREABLE,
+    )
+    source = Source(
+        owner_id=OWNER, id="proof-source", title="Synthetic source",
+        current_revision_id=revision.id, egress_policy=EgressPolicy.SHAREABLE,
+    )
+    rows = {node.id: _stored_node(node) for node in (source, revision)}
+    edge_id = "archive:edge:proof-source:has-revision"
+    internal_edge = {
+        "edge_element_id": edge_id,
+        "source_element_id": rows[source.id]["element_id"],
+        "target_element_id": rows[revision.id]["element_id"],
+        "edge_record": {
+            "element_id": edge_id,
+            "record_type": "relationship",
+            "type": "HAS_SOURCE_REVISION",
+            "start_node_element_id": rows[source.id]["element_id"],
+            "end_node_element_id": rows[revision.id]["element_id"],
+            "properties": {"id": edge_id, "owner_id": OWNER, "status": "proposed"},
+        },
+        "source_record": rows[source.id]["record"],
+        "target_record": rows[revision.id]["record"],
+    }
+    edge_calls: list[dict] = []
+
+    def fetch(sql, params):
+        if sql == _READ_NODE_ROWS:
+            return [rows[node_id] for node_id in params["node_ids"] if node_id in rows]
+        if sql == _READ_NODE_FAMILIES:
+            return []
+        if sql == _READ_NEIGHBORHOOD_EDGES:
+            edge_calls.append(dict(params))
+            return (
+                [internal_edge]
+                if "HAS_SOURCE_REVISION" in params["edge_types"]
+                and set(params["node_ids"]).intersection({source.id, revision.id})
+                else []
+            )
+        if sql == _READ_ASSERTION_FAMILIES:
+            return []
+        raise AssertionError(f"unexpected synthetic SQL: {sql[:80]}")
+
+    port = PostgresGraphSearchPort(fetch, owner_id=OWNER)
+    snapshot, _node_views, _result_ids = port._hydrate_snapshot(
+        (({"node_id": revision.id}, None),), OWNER,
+    )
+
+    assert len(edge_calls) == 2
+    assert "HAS_SOURCE_REVISION" not in edge_calls[0]["edge_types"]
+    assert "HAS_SOURCE_REVISION" in edge_calls[1]["edge_types"]
+    assert snapshot.structural_edges == ((source.id, "HAS_SOURCE_REVISION", revision.id),)
+
+
+def test_untyped_endpoint_drops_only_its_path_and_keeps_valid_search_results() -> None:
+    seed, related = _nodes()[:2]
+    bad_edge = _stored_edge(seed, related)
+    bad_edge_id = "archive:edge:seed:untyped"
+    bad_endpoint_id = "archive:internal:untyped"
+    bad_endpoint = {
+        "element_id": bad_endpoint_id,
+        "record_type": "node",
+        "labels": ["FounderGraphJob"],
+        "properties": {
+            "id": "untyped-internal-record",
+            "owner_id": OWNER,
+            "node_type": "founder_graph_job",
+            "status": "active",
+            "egress_policy": "shareable",
+            "revision": 0,
+            "payload_json": json.dumps({
+                "id": "untyped-internal-record", "owner_id": OWNER,
+                "node_type": "founder_graph_job", "status": "active",
+                "egress_policy": "shareable", "revision": 0,
+            }),
+        },
+    }
+    bad_edge["edge_element_id"] = bad_edge_id
+    bad_edge["target_element_id"] = bad_endpoint_id
+    bad_edge["target_record"] = bad_endpoint
+    bad_edge["edge_record"].update({
+        "element_id": bad_edge_id,
+        "type": RelationType.USES_SKILL.value,
+        "end_node_element_id": bad_endpoint_id,
+    })
+    bad_edge["edge_record"]["properties"]["id"] = bad_edge_id
+    bad_edge["edge_record"]["start_node_element_id"] = bad_edge["source_element_id"]
+
+    valid_edge = _stored_edge(seed, related)
+    tx = _SyntheticTransaction((seed, related), (valid_edge, bad_edge), seed.id)
+    candidates = tx.port._validated_candidates(tx.candidate_rows, OWNER)
+    snapshot, node_views, result_ids = tx.port._hydrate_snapshot(candidates, OWNER)
+
+    page = GraphReadService.expand_ranked_candidates(
+        snapshot,
+        candidate_scores={seed.id: tx.candidate_rows[0]["score"]},
+        owner_id=OWNER,
+        node_views=node_views,
+        result_node_ids=result_ids,
+    )
+    assert [hit.node.id for hit in page.hits] == [seed.id, related.id]
+    assert all(
+        bad_endpoint["properties"]["id"] not in params["node_ids"]
+        for sql, params in tx.calls if sql == _READ_NODE_ROWS
+    )
+    assert bad_endpoint["properties"]["id"] not in {node.id for node in snapshot.nodes}
 
 
 def test_foreign_semantic_edge_does_not_traverse_to_its_target() -> None:
@@ -327,6 +510,21 @@ def test_search_hydration_uses_indexed_stable_id_lookups_and_deduplicated_edge_i
     assert "('idea', 'asset', 'person')" in family_sql
     assert "family.path" not in family_sql
 
+    family_projection = family_sql.split("), target as materialized", 1)[0]
+    recursive_expansion = family_sql.split(", family(element_id) as", 1)[1].split(
+        "), family_ids as materialized", 1
+    )[0]
+    assert "current_family_nodes as materialized" in family_sql
+    assert "from nebula_graph.base_nodes b" in family_projection
+    assert family_projection.count("join nebula_graph.read_nodes current") == 1
+    assert "order by element_id" in family_sql
+    assert "order by b.element_id" not in family_sql
+    assert "nebula_graph.base_nodes" not in recursive_expansion
+    assert "nebula_graph.read_nodes" not in recursive_expansion
+    assert "lateral" not in recursive_expansion
+    assert "neighbor.node_id = current.supersedes_id" in recursive_expansion
+    assert "neighbor.supersedes_id = current.node_id" in recursive_expansion
+
     candidate_ids_sql = edge_sql.split("candidate_edge_ids as", 1)[1].split(") select", 1)[0]
     assert candidate_ids_sql.count("join nebula_graph.read_relationships edge") == 2
     assert candidate_ids_sql.count("union") == 1
@@ -334,6 +532,7 @@ def test_search_hydration_uses_indexed_stable_id_lookups_and_deduplicated_edge_i
     assert "target.record as target_record" not in candidate_ids_sql
     assert edge_sql.count("join nebula_graph.read_nodes source") == 1
     assert edge_sql.count("join nebula_graph.read_nodes target") == 1
+    assert edge_sql.count("edge.record->>'type' = any(%(edge_types)s::text[])") == 3
     assert edge_sql.index("where source.record->'properties'->>'owner_id'") < edge_sql.index(
         "order by edge.element_id"
     )
@@ -352,6 +551,33 @@ def test_family_hydration_deduplicates_seed_ids_before_recursive_expansion() -> 
     assert family_calls
     assert all(params["node_ids"] == list(dict.fromkeys(params["node_ids"])) for params in family_calls)
     assert all(params["row_limit"] == _MAX_FAMILY_ROWS + 1 for params in family_calls)
+
+
+def test_family_query_skips_known_nonfamily_nodes_but_keeps_unchecked_ids() -> None:
+    source = Source(owner_id=OWNER, id="known-source", title="Synthetic source")
+    rows = {source.id: _stored_node(source)}
+    calls: list[tuple[str, dict]] = []
+
+    def fetch(sql, params):
+        parameters = dict(params)
+        calls.append((sql, parameters))
+        if sql == _READ_NODE_ROWS:
+            return [rows[node_id] for node_id in parameters["node_ids"] if node_id in rows]
+        if sql == _READ_NODE_FAMILIES:
+            return []
+        if sql == _READ_NEIGHBORHOOD_EDGES:
+            return []
+        raise AssertionError(f"unexpected synthetic SQL: {sql[:80]}")
+
+    port = PostgresGraphSearchPort(fetch, owner_id=OWNER)
+    port._hydrate_snapshot(((dict(node_id=source.id), None),), OWNER)
+    assert not any(sql == _READ_NODE_FAMILIES for sql, _params in calls)
+
+    calls.clear()
+    port._hydrate_snapshot(((dict(node_id="not-yet-loaded"), None),), OWNER)
+    family_calls = [params for sql, params in calls if sql == _READ_NODE_FAMILIES]
+    assert len(family_calls) == 1
+    assert family_calls[0]["node_ids"] == ["not-yet-loaded"]
 
 
 def _family_records(size: int, *, cycle: bool = False):

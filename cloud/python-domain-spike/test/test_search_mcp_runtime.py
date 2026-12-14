@@ -212,6 +212,20 @@ class SearchMcpRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private_note", projected["fields"])
         self.assertEqual(result["next_cursor"], "20")
 
+    async def test_cloud_page_limit_and_cursor_are_forwarded_together(self):
+        calls = []
+
+        async def runner(_env, *, limit, cursor, **_kwargs):
+            calls.append((limit, cursor))
+            return {"results": [], "next_cursor": None}
+
+        for args in ({}, {"limit": 20, "cursor": "3"}, {"limit": 1}):
+            await search_mcp_runtime.search_mcp(
+                self.env, {"query": QUERY, **args}, owner_id=OWNER,
+                database=self.database, search_graph_runner=runner,
+            )
+        self.assertEqual(calls, [(3, None), (3, "3"), (1, None)])
+
     async def test_invalid_owner_payload_or_scope_fails_before_ai_and_database(self):
         calls = []
 

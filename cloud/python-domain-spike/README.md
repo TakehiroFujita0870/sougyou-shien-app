@@ -95,6 +95,9 @@ and pending index keys can be rebuilt after restoring the graph backup: apply
 migration also works with the previous worker during rollout or rollback. A source
 write changes the generation in the same transaction, so the worker can discard
 stale inference results without traversing the graph under the write lock.
+The free Worker expands the top eight fused lexical and vector candidates by up
+to two graph hops. This limits CPU per request. Shareability and currentness
+are rechecked after reranking, before returning results.
 After a restore, run bounded keyset backfill and index batches. They are not additional knowledge records in the
 backup format. The isolated SQL harness uses synthetic data only:
 `node scripts/cloud/test-postgres-search.mjs` from the repository root.
