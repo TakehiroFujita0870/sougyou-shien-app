@@ -246,6 +246,17 @@ def main():
         )
         connection.commit()
         before_idea_replay = counts(cursor)
+        cursor.execute("""
+            SELECT count(*) FROM nebula_graph.read_relationships edge
+            JOIN nebula_graph.read_nodes revision ON revision.element_id = edge.source_element_id
+            JOIN nebula_graph.read_nodes chunk ON chunk.element_id = edge.target_element_id
+            WHERE edge.record->>'type' = 'HAS_CHUNK'
+              AND revision.record->'properties'->>'id' = %s
+              AND chunk.record->'properties'->>'id' = ANY(%s::text[])
+              AND edge.record->'properties'->>'owner_id' = %s
+        """, (idea.source_revision_id, list(idea.content_chunk_ids), OWNER))
+        if cursor.fetchone()[0] != len(idea.content_chunk_ids) or not idea.content_chunk_ids:
+            raise AssertionError("captured Idea has no verifiable source-to-chunk lineage")
         idea_replay = surface(cursor).call(
             "capture_idea",
             {

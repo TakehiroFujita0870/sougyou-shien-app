@@ -94,6 +94,11 @@ def _capture_plan(
     receipt = command(engine)
     nodes = tuple(engine._nodes.values())
     edges = tuple(engine._structural_edges)
+    if operation == "capture_idea":
+        # Older Idea-capture engines return the source and chunk IDs but omit
+        # their lineage edges. Validate them with the existing repair planner
+        # before committing the nodes, links and receipt in one transaction.
+        edges += engine.preview_source_chain_repair().edges_to_add
     audits = tuple(engine._audit)
     if (
         receipt.operation != operation
