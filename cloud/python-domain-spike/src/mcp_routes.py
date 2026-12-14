@@ -31,6 +31,7 @@ from nebula.founder_graph_postgres_brief_read import PostgresGraphBriefReadServi
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
 from nebula.founder_graph_postgres_citation_write import PostgresCitationWriteService
 from nebula.founder_graph_postgres_mcp_read import PostgresGraphReadPort
+from nebula.founder_graph_postgres_search import PostgresGraphSearchPort
 from nebula.graph_admin_mcp import definitions as graph_admin_definitions
 from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError, GraphReadTimeoutError, GraphReadUnavailableError
 
@@ -51,13 +52,23 @@ class _CatalogPort:
 class _ReadComposition:
     """Join the independently validated fetch and brief readers on one cursor."""
 
-    def __init__(self, fetcher: Any, brief_reader: Any) -> None:
+    def __init__(self, fetcher: Any, brief_reader: Any, fetch_rows) -> None:
         self.owner_id = database.OWNER_ID
         self._fetcher = fetcher
         self._brief_reader = brief_reader
+        self._fetch_rows = fetch_rows
 
     def fetch(self, node_id: str, *, owner_id: str):
         return self._fetcher.fetch(node_id, owner_id=owner_id)
+
+    def fetch_mcp_target(self, node_id: str, *, owner_id: str):
+        try:
+            return self.fetch(node_id, owner_id=owner_id)
+        except GraphReadNotFoundError:
+            # The generic node reader deliberately hides assertions. Resolve
+            # their proof in this same transaction before showing any metadata.
+            proofs = PostgresGraphSearchPort(self._fetch_rows, owner_id=self.owner_id)
+            return proofs.fetch_relation_assertion(node_id, owner_id=owner_id)
 
     def fetch_idea_brief(self, idea_id: str, *, owner_id: str):
         return self._brief_reader.fetch_idea_brief(idea_id, owner_id=owner_id)
@@ -278,7 +289,7 @@ async def _call_read(request: Any, env: Any, tool_name: str) -> RouteResponse:
             owner_id = database.OWNER_ID
             fetcher = PostgresGraphReadPort(fetch_rows, owner_id=owner_id)
             brief_reader = PostgresGraphBriefReadService(fetch_rows, owner_id=owner_id)
-            reads = McpReadSurface(_ReadComposition(fetcher, brief_reader))
+            reads = McpReadSurface(_ReadComposition(fetcher, brief_reader, fetch_rows))
             result = reads.call(tool_name, payload, owner_id=owner_id)
         return RouteResponse(json_value(result))
     except Exception as error:

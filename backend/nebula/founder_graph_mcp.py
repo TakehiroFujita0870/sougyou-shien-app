@@ -342,7 +342,10 @@ class McpReadSurface:
         identifier = arguments.get("id")
         if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 200:
             raise McpReadError("invalid_input", "id must be a non-empty string of at most 200 characters.")
-        view = self.reads.fetch(identifier, owner_id=owner_id)
+        fetch_target = getattr(self.reads, "fetch_mcp_target", self.reads.fetch)
+        view = fetch_target(identifier, owner_id=owner_id)
+        if isinstance(view, RelationPathStep):
+            return self._project_assertion(view, owner_id=owner_id)
         if view.node_type == NodeType.RELATION_ASSERTION.value:
             fetch_assertion = getattr(self.reads, "fetch_relation_assertion", None)
             if not callable(fetch_assertion):
@@ -351,24 +354,27 @@ class McpReadSurface:
                 step = fetch_assertion(identifier, owner_id=owner_id)
             except GraphReadNotFoundError as error:
                 raise McpReadError("not_found", "The requested graph result was not found.") from error
-            result = {
-                "id": step.relation_assertion_id,
-                "kind": NodeType.RELATION_ASSERTION.value,
-                "status": step.status,
-                "basis": step.basis,
-                "confidence": step.confidence,
-                "valid_from": step.valid_from,
-                "expires_at": step.expires_at,
-                "path": [step.source_id, step.predicate, step.target_id],
-                "evidence_ids": list(self._shareable_evidence_ids(step.evidence_ids, owner_id=owner_id)),
-            }
-            support = self._relation_support_projection(step)
-            if support is not None:
-                result.update(support)
-            return result
+            return self._project_assertion(step, owner_id=owner_id)
         result = self._project_view(view)
         if result is None:
             raise McpReadError("not_found", "The requested graph result was not found.")
+        return result
+
+    def _project_assertion(self, step: RelationPathStep, *, owner_id: str) -> dict[str, Any]:
+        result = {
+            "id": step.relation_assertion_id,
+            "kind": NodeType.RELATION_ASSERTION.value,
+            "status": step.status,
+            "basis": step.basis,
+            "confidence": step.confidence,
+            "valid_from": step.valid_from,
+            "expires_at": step.expires_at,
+            "path": [step.source_id, step.predicate, step.target_id],
+            "evidence_ids": list(self._shareable_evidence_ids(step.evidence_ids, owner_id=owner_id)),
+        }
+        support = self._relation_support_projection(step)
+        if support is not None:
+            result.update(support)
         return result
 
     @staticmethod
