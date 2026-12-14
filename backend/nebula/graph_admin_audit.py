@@ -15,6 +15,7 @@ MANAGEMENT = {"SUPERSEDES", "HAS_REVISION", "HAS_SOURCE_REVISION", "CURRENT_SOUR
 MANAGEMENT.update({"ASSERTS_FROM", "ASSERTS_TO"})
 GROUNDING = {"CITES", "SUPPORTED_BY", "CONTRADICTED_BY", "BASED_ON", "HAS_CHUNK", "EVIDENCED_BY", "EVIDENCE_FROM"}
 COLLECTIONS = ("nodes", "edges", "isolated", "semantic_isolated", "low_degree", "components", "component_members", "invalid_relations", "test_candidates", "relation_candidates")
+_AUDIT_READ_BATCH_SIZE = 50
 
 
 def inventory(writes, *, tx=None):
@@ -101,19 +102,40 @@ def safe_graph(writes, reads):
     owner = writes.owner_id
     safe, invalid, public_briefs = {}, [], set()
     # Canonical fetch enforces current lifecycle, source lineage and egress policy.
-    for identity, payload in sorted(payloads.items()):
-        if payload.get("owner_id") != owner or payload.get("egress_policy") != "shareable":
-            continue
-        if payload.get("node_type") in {"relation_assertion", "idea_brief_version"}:
-            continue
-        try:
-            view = reads.fetch(identity, owner_id=owner)
-        except GraphReadNotFoundError:
-            continue
-        if view.fields.get("egress_policy") != "shareable" or payload.get("status") in EXCLUDED:
-            continue
-        safe[identity] = {"id": identity, "kind": view.node_type,
-                          "revision": payload.get("revision", 0)}
+    candidates = [
+        (identity, payload) for identity, payload in sorted(payloads.items())
+        if payload.get("owner_id") == owner
+        and payload.get("egress_policy") == "shareable"
+        and payload.get("status") not in EXCLUDED
+        and payload.get("node_type") not in {"relation_assertion", "idea_brief_version"}
+    ]
+    fetch_many = getattr(reads, "fetch_many", None)
+    if callable(fetch_many):
+        # Persistent readers have a bounded batch API. Keep NodeViews page-local
+        # so complete payloads are not retained while building the audit.
+        for offset in range(0, len(candidates), _AUDIT_READ_BATCH_SIZE):
+            batch = candidates[offset:offset + _AUDIT_READ_BATCH_SIZE]
+            views = fetch_many([identity for identity, _payload in batch], owner_id=owner)
+            for identity, payload in batch:
+                view = views.get(identity)
+                if (
+                    view is None or view.id != identity or view.owner_id != owner
+                    or view.fields.get("egress_policy") != "shareable"
+                    or view.fields.get("status") in EXCLUDED
+                ):
+                    continue
+                safe[identity] = {"id": identity, "kind": view.node_type,
+                                  "revision": payload.get("revision", 0)}
+    else:
+        for identity, payload in candidates:
+            try:
+                view = reads.fetch(identity, owner_id=owner)
+            except GraphReadNotFoundError:
+                continue
+            if view.fields.get("egress_policy") != "shareable":
+                continue
+            safe[identity] = {"id": identity, "kind": view.node_type,
+                              "revision": payload.get("revision", 0)}
     # A source body/revision is never exposed independently of its current parent.
     for identity in list(safe):
         payload = payloads[identity]
