@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from hashlib import sha256
 import json
+import math
 
 import pytest
 
@@ -36,6 +37,26 @@ from nebula.idea_brief import IdeaBriefVersion
 
 OWNER = "admin-read-owner"
 OTHER = "another-owner"
+
+
+def _valid_vector(properties, vector_name, dimensions_name):
+    if vector_name not in properties:
+        return True
+    vector = properties[vector_name]
+    if type(vector) is not list:
+        return False
+    for item in vector:
+        if type(item) not in (int, float):
+            return False
+        try:
+            if not math.isfinite(item):
+                return False
+        except OverflowError:
+            return False
+    if not vector or dimensions_name not in properties:
+        return True
+    dimensions = properties[dimensions_name]
+    return type(dimensions) is int and dimensions > 0 and len(vector) == dimensions
 
 
 def _stored_node(node):
@@ -124,14 +145,32 @@ class SyntheticAdminDb:
             page = deepcopy(rows[:params["limit"]])
             for row in page:
                 properties = row["record"]["properties"]
+                labels = row["record"]["labels"]
+                if (
+                    properties.get("node_type") is None
+                    and "IdeaBriefVersion" not in labels
+                    and "FounderGraphAssertionFamilyLock" not in labels
+                    and "FounderGraphJobQueueLock" not in labels
+                ):
+                    row["record"]["properties"] = {
+                        key: properties[key] for key in ("owner_id", "id") if key in properties
+                    }
+                    properties = row["record"]["properties"]
                 validated_hidden_statuses = {
                     "retracted", "superseded", "expired", "cancelled", "revoked", "archived",
                 }
                 validated_source_kinds = {"source", "source_revision", "content_chunk"}
-                if (
-                    properties.get("status") not in validated_hidden_statuses
-                    and properties.get("node_type") not in validated_source_kinds
-                ):
+                validation_path = (
+                    properties.get("status") in validated_hidden_statuses
+                    or properties.get("node_type") in validated_source_kinds
+                )
+                vectors_are_valid = (
+                    _valid_vector(properties, "search_embedding", "embedding_dimensions")
+                    and _valid_vector(
+                        properties, "search_embedding_e5base", "embedding_e5base_dimensions",
+                    )
+                )
+                if not validation_path or vectors_are_valid:
                     properties.pop("search_embedding", None)
                     properties.pop("search_embedding_e5base", None)
             return page
@@ -270,6 +309,31 @@ def test_inventory_uses_all_owner_keyset_pages_without_a_visual_node_limit():
     assert all(page["owner_id"] == OWNER and page["limit"] == 1000 for page in pages)
     assert pages[1]["after"] == "node:claim-0999"
     assert pages[2]["after"] == "node:claim-1004"
+
+
+def test_admin_inventory_compacts_kindless_management_envelopes_and_keeps_edge_identity():
+    admin = _stored_internal_lock(
+        "node:admin-audit", "FounderGraphAudit",
+        {
+            "owner_id": OWNER, "id": "admin-audit",
+            "private_audit_body": "synthetic management payload" * 100,
+        },
+    )
+    claim = _stored_node(Claim(
+        owner_id=OWNER, id="shareable-claim", text="Synthetic claim", confidence=0.5,
+        egress_policy=EgressPolicy.SHAREABLE,
+    ))
+    db = SyntheticAdminDb([admin, claim], [_edge("admin-audit", "HAS_AUDIT", claim["record"]["properties"]["id"])])
+    projected = db.fetch(_NODE_PAGE, {"owner_id": OWNER, "after": "", "limit": 1000})
+    compact_admin = next(row for row in projected if row["record"]["labels"] == ["FounderGraphAudit"])
+    reader = PostgresGraphAdminReadPort(db.fetch, owner_id=OWNER)
+
+    payloads, edges = reader.inventory()
+
+    assert compact_admin["record"]["properties"] == {"owner_id": OWNER, "id": "admin-audit"}
+    assert "admin-audit" not in payloads
+    assert ("admin-audit", "HAS_AUDIT", "shareable-claim") in edges
+    assert "private_audit_body" not in json.dumps(projected)
 
 
 def test_audit_batches_canonical_reads_without_changing_page_or_summary_contract():
@@ -682,6 +746,9 @@ def test_admin_inventory_sql_strips_only_vectors_outside_validation_paths():
     assert "CASE" in _NODE_PAGE
     assert "'superseded'" in _NODE_PAGE and "'archived'" in _NODE_PAGE
     assert "'source','source_revision','content_chunk'" in _NODE_PAGE
+    assert "jsonb_array_elements" in _NODE_PAGE
+    assert "(n.record->'properties'->'embedding_dimensions')::text" in _NODE_PAGE
+    assert "jsonb_build_object" in _NODE_PAGE
     assert "#- '{properties,search_embedding}'" in _NODE_PAGE
     assert "#- '{properties,search_embedding_e5base}'" in _NODE_PAGE
     assert "source_record" not in _EDGE_PAGE

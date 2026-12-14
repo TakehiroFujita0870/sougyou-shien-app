@@ -35,14 +35,60 @@ from .founder_graph_write import GraphReadSnapshot
 
 
 _PAGE_SIZE = 1000
-_NODE_PAGE = """SELECT n.element_id,
+
+
+def _valid_embedding_vector_sql(vector_name: str, dimensions_name: str) -> str:
+    properties = "n.record->'properties'"
+    vector = f"{properties}->'{vector_name}'"
+    dimensions = f"{properties}->'{dimensions_name}'"
+    return f"""CASE
+        WHEN NOT ({properties} ? '{vector_name}') THEN TRUE
+        WHEN jsonb_typeof({vector}) <> 'array' THEN FALSE
+        WHEN EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements({vector}) AS component(value)
+            WHERE CASE WHEN jsonb_typeof(component.value) = 'number'
+                THEN abs(component.value::text::numeric) <= 1.7976931348623157e308::numeric
+                ELSE FALSE END IS NOT TRUE
+        ) THEN FALSE
+        WHEN jsonb_array_length({vector}) = 0 THEN TRUE
+        WHEN NOT ({properties} ? '{dimensions_name}') THEN TRUE
+        WHEN jsonb_typeof({dimensions}) <> 'number' THEN FALSE
+        WHEN ({dimensions})::text !~ '^[1-9][0-9]*$' THEN FALSE
+        ELSE ({dimensions})::text = jsonb_array_length({vector})::text
+    END"""
+
+
+_VALID_EMBEDDINGS = (
+    f"({_valid_embedding_vector_sql('search_embedding', 'embedding_dimensions')})"
+    " AND "
+    f"({_valid_embedding_vector_sql('search_embedding_e5base', 'embedding_e5base_dimensions')})"
+)
+_NODE_PAGE = f"""SELECT n.element_id,
        (CASE
+          WHEN n.record->'properties'->>'node_type' IS NULL
+            AND NOT (n.record->'labels' @> '["IdeaBriefVersion"]'::jsonb)
+            AND NOT (n.record->'labels' @> '["FounderGraphAssertionFamilyLock"]'::jsonb)
+            AND NOT (n.record->'labels' @> '["FounderGraphJobQueueLock"]'::jsonb)
+          THEN jsonb_build_object(
+              'element_id', n.record->'element_id',
+              'record_type', n.record->'record_type',
+              'labels', n.record->'labels',
+              'properties', jsonb_build_object(
+                  'owner_id', n.record->'properties'->'owner_id',
+                  'id', n.record->'properties'->'id'
+              )
+          )
           WHEN n.record->'properties'->>'status' IN
                ('retracted','superseded','expired','cancelled','revoked','archived')
             OR n.record->'properties'->>'node_type' IN ('source','source_revision','content_chunk')
-          THEN n.record
-          ELSE n.record #- '{properties,search_embedding}'
-                      #- '{properties,search_embedding_e5base}'
+          THEN CASE WHEN {_VALID_EMBEDDINGS} THEN
+              n.record #- '{{properties,search_embedding}}'
+                        #- '{{properties,search_embedding_e5base}}'
+              ELSE n.record
+          END
+          ELSE n.record #- '{{properties,search_embedding}}'
+                     #- '{{properties,search_embedding_e5base}}'
         END)::text AS record
 FROM nebula_graph.read_nodes n
 WHERE n.record->'properties'->>'owner_id'=%(owner_id)s
