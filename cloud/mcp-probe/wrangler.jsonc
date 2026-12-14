@@ -8,6 +8,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "vars": {
+    "NEBULA_MCP_MODE": "founder-graph-v1",
     "MCP_RESOURCE": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/mcp",
     "GITHUB_CALLBACK_URL": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev/callback",
     "BROWSER_APP_ORIGIN": "https://nebula-mcp-spike.takehiro-mayu-photo-share.workers.dev"
