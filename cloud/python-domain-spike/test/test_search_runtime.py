@@ -110,7 +110,7 @@ class SearchRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
         def prepare(
             port, query, *, owner_id, embedding, limit=20, cursor=None, timeout_ms=1000,
-            exclude_result_ids=(),
+            exclude_result_ids=(), expansion_seed_ids=(),
         ):
             self.assertEqual(self.database.active, 1)
             self.assertEqual(port._query_tokenizer(query), LEXICAL_QUERY)
@@ -118,7 +118,7 @@ class SearchRuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.events.append("prepare")
             self.prepare_calls.append((
                 query, owner_id, tuple(embedding), limit, cursor, timeout_ms,
-                tuple(exclude_result_ids),
+                tuple(exclude_result_ids), tuple(expansion_seed_ids),
             ))
             return self.prepared
 
@@ -289,6 +289,7 @@ class SearchRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.next_cursor, "4")
         self.assertEqual(self.prepare_calls[0][4], "0")
         self.assertEqual(self.prepare_calls[0][6], ("fresh-idea",))
+        self.assertEqual(self.prepare_calls[0][7], ("fresh-idea",))
         self.assertEqual(len(self.ai.calls), 2)
 
     async def test_forty_rerank_contexts_are_all_sent_and_all_scores_are_kept(self):

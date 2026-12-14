@@ -143,12 +143,16 @@ class _SyntheticTransaction:
         parameters = dict(params)
         self.calls.append((sql, parameters))
         if sql == _EXACT_TITLE_CANDIDATES:
+            candidate_window = sorted(
+                self.candidate_rows,
+                key=lambda row: (-float(row["score"]), row["node_id"]),
+            )[:parameters["candidate_limit"]]
             matches = []
-            for row in self.candidate_rows:
+            for row in candidate_window:
                 view = self.port._fetcher.fetch(row["node_id"], owner_id=OWNER)
                 projection = self.port._mcp_reads._project_view(view)
                 if projection is not None and projection["title"] == parameters["title"]:
-                    matches.append(row)
+                    matches.append({**row, "lexical_candidate_count": len(candidate_window)})
             return sorted(matches, key=lambda row: row["node_id"])[:2]
         if sql == _SEARCH_CANDIDATES:
             return list(self.candidate_rows)
@@ -253,21 +257,32 @@ def test_exact_title_continuation_keeps_the_exact_node_as_an_expansion_seed():
         (_stored_edge(seed, middle), _stored_edge(middle, leaf)),
         seed.id,
     )
+    tx.candidate_rows.clear()
+    with pytest.raises(GraphReadError, match="suppressed from visible results"):
+        tx.port.prepare_search(
+            "Founder seed", owner_id=OWNER, embedding=[0.0] * 1024,
+            limit=10, cursor="0", expansion_seed_ids=(seed.id,),
+        )
 
-    page, candidate_rows = tx.port._search_page(
+    prepared = tx.port.prepare_search(
         "Founder seed", owner_id=OWNER, embedding=[0.0] * 1024,
         limit=10, cursor="0", timeout_ms=1_000,
         exclude_result_ids=(seed.id,),
+        expansion_seed_ids=(seed.id,),
     )
+    page = tx.port.finish_search(prepared, rerank_scores=(0.9, 0.2))
 
-    assert [row["node_id"] for row in candidate_rows] == [seed.id]
+    assert prepared.candidate_rows == ()
+    assert prepared.expansion_seed_ids == (seed.id,)
     assert [hit.node.id for hit in page.hits] == [middle.id, leaf.id]
     assert page.hits[0].path == (seed.id, RelationType.DERIVED_FROM.value, middle.id)
 
 
 def test_exact_title_fast_path_requires_one_current_shareable_canonical_match():
     assert "with lexical_candidates as materialized" in _EXACT_TITLE_CANDIDATES
-    assert "limit 50" in _EXACT_TITLE_CANDIDATES
+    assert "limit %(candidate_limit)s" in _EXACT_TITLE_CANDIDATES
+    assert "candidate_window as materialized" in _EXACT_TITLE_CANDIDATES
+    assert "lexical_candidate_count" in _EXACT_TITLE_CANDIDATES
     assert "pg_input_is_valid" in _EXACT_TITLE_CANDIDATES
     assert "else '{}'::jsonb" in _EXACT_TITLE_CANDIDATES
     assert "node.payload->>'title'" in _EXACT_TITLE_CANDIDATES
@@ -291,8 +306,53 @@ def test_exact_title_fast_path_requires_one_current_shareable_canonical_match():
         "owner_id": OWNER,
         "title": idea.title,
         "query": '"福島" OR "創業"',
+        "candidate_limit": 51,
     }
     assert not any(sql == _SEARCH_CANDIDATES for sql, _params in tx.calls)
+
+
+def test_exact_title_fast_path_falls_back_when_bounded_lexical_window_is_saturated():
+    exact = Idea(
+        owner_id=OWNER, id="000-saturated-exact", title="Synthetic unique title",
+        egress_policy=EgressPolicy.SHAREABLE,
+    )
+    unrelated = tuple(
+        Idea(
+            owner_id=OWNER, id=f"lexical-{index:02d}", title=f"Synthetic unrelated {index:02d}",
+            egress_policy=EgressPolicy.SHAREABLE,
+        )
+        for index in range(50)
+    )
+    tx = _SyntheticTransaction((exact, *unrelated), (), exact.id)
+    for node in unrelated:
+        view = tx.port._fetcher.fetch(node.id, owner_id=OWNER)
+        tx.candidate_rows.append({
+            "owner_id": OWNER,
+            "element_id": f"archive:{node.id}",
+            "node_id": node.id,
+            "node_type": view.node_type,
+            "search_text": public_search_text(view),
+            "document_hash": public_search_hash(view),
+            "egress_policy": EgressPolicy.SHAREABLE.value,
+            "is_current": True,
+            "deleted": False,
+            "model_id": "@cf/baai/bge-m3",
+            "score": 0.03,
+        })
+
+    overflow_candidate = tx.candidate_rows.pop()
+    unique = tx.port.exact_title_match(
+        exact.title, owner_id=OWNER, lexical_query='"Synthetic"',
+    )
+    assert unique is not None
+    assert unique.id == exact.id
+
+    tx.candidate_rows.append(overflow_candidate)
+    tx.calls.clear()
+    assert tx.port.exact_title_match(
+        exact.title, owner_id=OWNER, lexical_query='"Synthetic"',
+    ) is None
+    assert not any(sql == _FETCH_MANY_TARGETS for sql, _params in tx.calls)
 
 
 def test_exact_title_fast_path_falls_back_for_ambiguous_or_stale_matches():

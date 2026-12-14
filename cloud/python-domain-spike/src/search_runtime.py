@@ -246,6 +246,7 @@ async def search_graph(
                 cursor=search_cursor,
                 timeout_ms=timeout_ms,
                 exclude_result_ids=(exact_continuation_id,) if exact_continuation_id else (),
+                expansion_seed_ids=(exact_continuation_id,) if exact_continuation_id else (),
             )
     except (GraphReadError, GraphReadNotFoundError):
         raise

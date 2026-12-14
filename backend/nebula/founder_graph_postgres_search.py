@@ -87,7 +87,10 @@ with lexical_candidates as materialized (
     and d.search_text operator(nebula_search_extensions.&@~) %(query)s
   order by nebula_search_extensions.pgroonga_score(d.tableoid, d.ctid) desc,
            d.node_id
-  limit 50
+  limit %(candidate_limit)s
+), candidate_window as materialized (
+  select count(*)::integer as lexical_candidate_count
+  from lexical_candidates
 ), canonical_candidates as materialized (
   select d.*, current.record->'properties' as p,
          case
@@ -100,8 +103,9 @@ with lexical_candidates as materialized (
 )
 select node.owner_id, node.element_id, node.node_id, node.node_type, node.search_text,
        node.document_hash, node.egress_policy, node.is_current, node.deleted, node.model_id,
-       node.score
+       node.score, candidate_window.lexical_candidate_count
 from canonical_candidates node
+cross join candidate_window
 where node.owner_id = %(owner_id)s
   and node.egress_policy = 'shareable'
   and node.is_current
@@ -234,6 +238,7 @@ _MAX_RESULT_HITS = 500
 _MAX_BRIEF_ROOTS = 50
 _MAX_BRIEF_HISTORY_TOTAL = 1_000
 _MAX_RELATION_ASSERTIONS = 500
+_EXACT_TITLE_CANDIDATE_LIMIT = 50
 # Both indexes still nominate up to 50. Bound the expensive two-hop proof
 # expansion after rank fusion on the free cloud runtime.
 _CANDIDATE_LIMIT = 8
@@ -269,6 +274,7 @@ class PreparedSearch:
     rerank_contexts: tuple[str, ...]
     context_hashes: Mapping[str, str]
     excluded_result_ids: tuple[str, ...] = ()
+    expansion_seed_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -628,6 +634,7 @@ class PostgresGraphSearchPort:
         cursor: str | None = None,
         timeout_ms: int = 1_000,
         exclude_result_ids: Sequence[str] = (),
+        expansion_seed_ids: Sequence[str] = (),
     ) -> PreparedSearch:
         owner, normalized_query, vector = self._validate_request(
             query, owner_id=owner_id, embedding=embedding, limit=limit, cursor=cursor, timeout_ms=timeout_ms,
@@ -642,9 +649,21 @@ class PostgresGraphSearchPort:
         ):
             raise GraphReadError("excluded result IDs are invalid")
         excluded = tuple(dict.fromkeys(identity.strip() for identity in exclude_result_ids))
+        if (
+            not isinstance(expansion_seed_ids, Sequence)
+            or isinstance(expansion_seed_ids, (str, bytes))
+            or len(expansion_seed_ids) > 1
+            or any(not isinstance(identity, str) or not identity.strip() or len(identity) > 200
+                   for identity in expansion_seed_ids)
+        ):
+            raise GraphReadError("expansion seed IDs are invalid")
+        expansion_seeds = tuple(dict.fromkeys(identity.strip() for identity in expansion_seed_ids))
+        if not set(expansion_seeds).issubset(excluded):
+            raise GraphReadError("expansion seeds must be suppressed from visible results")
         page, candidate_rows = self._search_page(
             normalized_query, owner_id=owner, embedding=vector, limit=limit, cursor=cursor,
             timeout_ms=timeout_ms, exclude_result_ids=excluded,
+            expansion_seed_ids=expansion_seeds,
         )
         rerank_hits = page.hits[:_CANDIDATE_LIMIT]
         contexts = tuple(self._safe_context(hit, owner) for hit in rerank_hits)
@@ -662,6 +681,7 @@ class PostgresGraphSearchPort:
             rerank_contexts=contexts,
             context_hashes=hashes,
             excluded_result_ids=excluded,
+            expansion_seed_ids=expansion_seeds,
         )
 
     def finish_search(
@@ -685,6 +705,7 @@ class PostgresGraphSearchPort:
             prepared.query, owner_id=prepared.owner_id, embedding=prepared.embedding,
             limit=prepared.limit, cursor=prepared.cursor, timeout_ms=timeout_ms,
             exclude_result_ids=prepared.excluded_result_ids,
+            expansion_seed_ids=prepared.expansion_seed_ids,
         )
         current_contexts = tuple(self._safe_context(hit, prepared.owner_id)
                                   for hit in current_page.hits[:_CANDIDATE_LIMIT])
@@ -735,6 +756,7 @@ class PostgresGraphSearchPort:
         cursor: str | None,
         timeout_ms: int,
         exclude_result_ids: Sequence[str] = (),
+        expansion_seed_ids: Sequence[str] = (),
     ) -> tuple[SearchPage, tuple[Mapping[str, Any], ...]]:
         try:
             lexical_query = self._query_tokenizer(query)
@@ -752,12 +774,19 @@ class PostgresGraphSearchPort:
             raise GraphReadUnavailableError("Postgres graph search exceeded its candidate bound")
         candidates = self._validated_candidates(rows, owner_id)
         excluded = frozenset(exclude_result_ids)
-        snapshot, node_views, result_ids = self._hydrate_snapshot(candidates, owner_id)
+        snapshot, node_views, result_ids = self._hydrate_snapshot(
+            candidates, owner_id, extra_seed_ids=expansion_seed_ids,
+        )
         # An exact-title hit remains a hybrid seed so its connected topic
         # matches are available on continuation; it is suppressed only as a
         # visible result because the first page already returned it.
         result_ids.difference_update(excluded)
         scores = {row["node_id"]: float(row["score"]) for row, _view in candidates}
+        for seed_id in expansion_seed_ids:
+            view = node_views.get(seed_id)
+            projection = None if view is None else McpReadSurface._project_view(view)
+            if projection is not None and projection.get("title") == query:
+                scores[seed_id] = max(scores.get(seed_id, 0.0), 1.0)
         page = GraphReadService.expand_ranked_candidates(
             snapshot,
             candidate_scores=scores,
@@ -825,7 +854,8 @@ class PostgresGraphSearchPort:
         Ambiguous, stale, private, or otherwise noncanonical matches fall back
         to the normal hybrid search path. The SQL query uses the same indexed
         Japanese lexical projection as general search and bounds candidates to
-        two before canonical validation.
+        two before canonical validation. The lexical window reads one extra row
+        so a saturated window cannot make a non-unique title appear unique.
         """
         owner, normalized_query = self._validate_basic_request(
             query, owner_id=owner_id, limit=1, cursor=None, timeout_ms=1_000,
@@ -838,10 +868,18 @@ class PostgresGraphSearchPort:
             "owner_id": owner,
             "title": normalized_query,
             "query": lexical_query,
+            "candidate_limit": _EXACT_TITLE_CANDIDATE_LIMIT + 1,
         })
         if len(rows) > 2:
             raise GraphReadUnavailableError("Postgres graph search exceeded its exact-title bound")
         if len(rows) != 1:
+            return None
+        candidate_count = rows[0].get("lexical_candidate_count")
+        if (
+            type(candidate_count) is not int
+            or candidate_count < len(rows)
+            or candidate_count > _EXACT_TITLE_CANDIDATE_LIMIT
+        ):
             return None
         validated = self._validated_candidates(rows, owner)
         if len(validated) != 1:
@@ -902,8 +940,12 @@ class PostgresGraphSearchPort:
             raise GraphReadError("query embedding is invalid")
         return owner, normalized_query, tuple(float(value) for value in embedding)
 
-    def _hydrate_snapshot(self, candidates, owner):
-        return self._hydrate_ids(tuple(row["node_id"] for row, _view in candidates), owner)
+    def _hydrate_snapshot(self, candidates, owner, *, extra_seed_ids=()):
+        seed_ids = tuple(dict.fromkeys((
+            *(row["node_id"] for row, _view in candidates),
+            *extra_seed_ids,
+        )))
+        return self._hydrate_ids(seed_ids, owner)
 
     def fetch_relation_assertion(self, node_id: str, *, owner_id: str):
         if owner_id != self._owner_id:
