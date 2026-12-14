@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import database as default_database
+import audit_cache
 from nebula.founder_graph_candidate_job_processor import RelationCandidateJobProcessor
 from nebula.founder_graph_mcp import McpReadError
 from nebula.founder_graph_postgres_admin_read import PostgresGraphAdminReadPort
@@ -32,11 +33,18 @@ def _fetch_rows(cursor):
     return fetch
 
 
+def _read_ports(cursor, owner_id):
+    reader = PostgresGraphAdminReadPort(_fetch_rows(cursor), owner_id=owner_id, transaction_cursor=cursor)
+    return _InventoryPort(reader), reader
+
+
 async def call_admin(env, tool_name, payload, *, owner_id, database=default_database):
     if owner_id != database.OWNER_ID:
         raise McpReadError("permission_denied", "本人の接続が必要です。")
     if tool_name not in {"audit_graph", "propose_graph_cleanup", "apply_graph_cleanup"}:
         raise McpReadError("invalid_input", "管理操作を確認してください。")
+    if tool_name == "audit_graph" and getattr(env, "AUDIT_PROJECTION", None) == "generation-v1":
+        return await audit_cache.read_page(env, payload, owner_id, database, _read_ports)
     write = tool_name != "audit_graph"
     async with database.cursor_transaction(env, write=write) as cursor:
         reader = PostgresGraphAdminReadPort(
