@@ -19,7 +19,12 @@ from .founder_graph_neo4j import Neo4jGraphGateway
 from .founder_graph_neo4j_idea_brief import _decode_persisted_idea_brief
 from .founder_graph_neo4j_read import parse_node_payload
 from .founder_graph_postgres_brief_read import PostgresGraphBriefReadService
-from .founder_graph_postgres_mcp_read import PostgresGraphReadPort
+from .founder_graph_postgres_mcp_read import (
+    _FAMILY_NODE_TYPES,
+    _MAX_FAMILY_DEPTH,
+    _MAX_FAMILY_ROWS,
+    PostgresGraphReadPort,
+)
 from .founder_graph_postgres_search import _decode_node, _node_row, _record
 from .founder_graph_source_decode import _EMBEDDING_PROPERTY_KINDS, _validate_embedding_properties
 from .founder_graph_read import (
@@ -277,6 +282,8 @@ class PostgresGraphAdminReadPort:
         self._raw_only_node_ids: set[str] = set()
         self._assertion_index: dict[str, RelationPathStep] | None = None
         self._shareable_idea_brief_ids: dict[str, str] | None = None
+        self._family_rows_by_id: dict[str, dict[str, Any]] = {}
+        self._family_children: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
     @property
     def owner_id(self) -> str:
@@ -289,6 +296,8 @@ class PostgresGraphAdminReadPort:
         self._snapshot_port.snapshot = None
         self._assertion_index = None
         self._shareable_idea_brief_ids = None
+        self._family_rows_by_id.clear()
+        self._family_children.clear()
 
     def inventory(self) -> tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...]]:
         payloads, edges, _legacy = self._load_inventory()
@@ -308,7 +317,7 @@ class PostgresGraphAdminReadPort:
         return self._fetcher.fetch(node_id, owner_id=owner_id)
 
     def fetch_many(self, node_ids: Sequence[str], *, owner_id: str) -> dict[str, Any]:
-        """Batch audit reads while retaining the ordinary strict family checks."""
+        """Use the strict canonical decoder over this inventory's family snapshot."""
         if owner_id != self._owner_id:
             return self._fetcher.fetch_many(node_ids, owner_id=owner_id)
         if (
@@ -319,9 +328,57 @@ class PostgresGraphAdminReadPort:
         ):
             return self._fetcher.fetch_many(node_ids, owner_id=owner_id)
         self._load_inventory()
-        visible_ids = [identity.strip() for identity in node_ids
-                       if identity.strip() not in self._raw_only_node_ids]
-        return self._fetcher.fetch_many(visible_ids, owner_id=owner_id)
+        payloads = self._cache[0] if self._cache is not None else {}
+        family_ids, direct_ids = [], []
+        for identity in dict.fromkeys(node_id.strip() for node_id in node_ids):
+            if identity in self._raw_only_node_ids:
+                continue
+            payload = payloads.get(identity)
+            if payload is None:
+                continue
+            if payload.get("node_type") in _FAMILY_NODE_TYPES:
+                family_ids.append(identity)
+            else:
+                direct_ids.append(identity)
+
+        views: dict[str, Any] = {}
+        for identity in family_ids:
+            try:
+                views[identity] = self._fetcher._decode_family(
+                    self._family_rows_for(identity), identity, owner_id,
+                )
+            except GraphReadNotFoundError:
+                continue
+        if direct_ids:
+            views.update(self._fetcher.fetch_many(direct_ids, owner_id=owner_id))
+        return views
+
+    def _family_rows_for(self, node_id: str) -> tuple[dict[str, Any], ...]:
+        """Rebuild the same bounded revision closure queried by the family SQL."""
+        target = self._family_rows_by_id.get(node_id)
+        if target is None:
+            return ()
+        rows: list[dict[str, Any]] = []
+        pending: list[tuple[dict[str, Any], int, tuple[str, ...]]] = [
+            (target, 0, (target["element_id"],)),
+        ]
+        while pending and len(rows) <= _MAX_FAMILY_ROWS:
+            current, depth, path = pending.pop()
+            rows.append({**current, "depth": depth})
+            node_type = current.get("node_type")
+            if depth >= _MAX_FAMILY_DEPTH or node_type not in _FAMILY_NODE_TYPES:
+                continue
+            neighbors = []
+            parent_id = current.get("supersedes_id")
+            parent = self._family_rows_by_id.get(parent_id) if isinstance(parent_id, str) else None
+            if parent is not None and parent.get("node_type") == node_type:
+                neighbors.append(parent)
+            neighbors.extend(self._family_children.get((node_type, current["id"]), ()))
+            for neighbor in neighbors:
+                element_id = neighbor["element_id"]
+                if element_id not in path:
+                    pending.append((neighbor, depth + 1, (*path, element_id)))
+        return tuple(rows)
 
     def fetch_idea_brief(self, idea_id: str, *, owner_id: str) -> dict[str, Any]:
         return self._brief_reader.fetch_idea_brief(idea_id, owner_id=owner_id)
@@ -426,6 +483,7 @@ class PostgresGraphAdminReadPort:
 
         payloads: dict[str, dict[str, Any]] = {}
         typed_nodes: dict[str, Any] = {}
+        family_rows_by_id: dict[str, dict[str, Any]] = {}
         raw_only_node_ids: set[str] = set()
         briefs_by_root: dict[str, list[Any]] = {}
         element_to_identity: dict[str, str] = {}
@@ -465,6 +523,26 @@ class PostgresGraphAdminReadPort:
                 element_to_identity[element_id] = identity
                 identity_to_element[identity] = element_id
                 raw_kind = properties.get("node_type")
+                if raw_kind in _FAMILY_NODE_TYPES:
+                    raw_revision = properties.get("revision")
+                    revision_text = "" if raw_revision is None else str(raw_revision)
+                    family_rows_by_id[identity] = {
+                        "element_id": element_id,
+                        "labels": list(labels),
+                        "id": identity,
+                        "owner_id": self._owner_id,
+                        "node_type": raw_kind,
+                        "status": properties.get("status"),
+                        "revision": (
+                            int(revision_text)
+                            if revision_text.isascii() and revision_text.isdigit() and len(revision_text) <= 9
+                            else None
+                        ),
+                        "supersedes_id": properties.get("supersedes_id"),
+                        "egress_policy": properties.get("egress_policy"),
+                        "payload_json": properties.get("payload_json"),
+                        "depth": 0,
+                    }
                 if raw_kind is None and "IdeaBriefVersion" not in labels:
                     continue
                 kind = "idea_brief_version" if raw_kind is None else raw_kind
@@ -589,6 +667,13 @@ class PostgresGraphAdminReadPort:
             latest_idea_briefs=latest_briefs,
         )
         self._raw_only_node_ids = raw_only_node_ids
+        self._family_rows_by_id = family_rows_by_id
+        family_children: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for row in family_rows_by_id.values():
+            parent_id = row.get("supersedes_id")
+            if isinstance(parent_id, str):
+                family_children.setdefault((row["node_type"], parent_id), []).append(row)
+        self._family_children = family_children
         self._cache = payloads, tuple(edges), tuple(legacy)
         return self._cache
 

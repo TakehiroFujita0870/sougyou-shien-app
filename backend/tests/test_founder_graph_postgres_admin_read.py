@@ -373,6 +373,43 @@ def test_audit_batches_canonical_reads_without_changing_page_or_summary_contract
     assert len([sql for sql, _params in db.calls if sql == _FETCH_MANY_TARGETS]) == 6
 
 
+def test_audit_reuses_snapshot_for_revision_family_reads():
+    ideas = [
+        Idea(
+            owner_id=OWNER, id=f"shareable-idea-{index:03}", title=f"Synthetic idea {index}",
+            egress_policy=EgressPolicy.SHAREABLE,
+        )
+        for index in range(61)
+    ]
+    db = SyntheticAdminDb([_stored_node(idea) for idea in ideas])
+    reader = PostgresGraphAdminReadPort(db.fetch, owner_id=OWNER)
+
+    graph, _payloads, _edges = safe_graph(AdminComposition(reader), reader)
+
+    assert graph["summary"]["node_count"] == len(ideas)
+    assert not any(sql in {_FETCH_FAMILY, _FETCH_MANY_TARGETS} for sql, _params in db.calls)
+
+
+def test_snapshot_family_validation_rejects_active_public_predecessor_of_private_idea():
+    predecessor = Idea(
+        owner_id=OWNER, id="shareable-active-predecessor", title="Synthetic predecessor",
+        status=Status.ACTIVE, egress_policy=EgressPolicy.SHAREABLE,
+    )
+    private_successor = Idea(
+        owner_id=OWNER, id="private-active-successor", title="Synthetic private successor",
+        status=Status.ACTIVE, egress_policy=EgressPolicy.LOCAL_ONLY,
+        revision=predecessor.revision + 1, supersedes_id=predecessor.id,
+    )
+    db = SyntheticAdminDb([_stored_node(predecessor), _stored_node(private_successor)])
+    reader = PostgresGraphAdminReadPort(db.fetch, owner_id=OWNER)
+
+    graph, _payloads, _edges = safe_graph(AdminComposition(reader), reader)
+
+    assert graph["summary"]["node_count"] == 0
+    assert predecessor.id not in json.dumps(graph, ensure_ascii=False)
+    assert not any(sql == _FETCH_FAMILY for sql, _params in db.calls)
+
+
 def test_audit_resolves_shareable_briefs_from_the_inventory_snapshot():
     idea = Idea(
         owner_id=OWNER, id="shareable-idea", title="Synthetic idea",
