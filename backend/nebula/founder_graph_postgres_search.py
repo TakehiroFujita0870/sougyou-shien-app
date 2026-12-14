@@ -69,6 +69,8 @@ _SEARCH_CANDIDATES = """
 select * from nebula_graph.search_candidates(
   %(owner_id)s, %(query)s, %(embedding)s::nebula_search_extensions.vector
 )
+order by score desc, node_id
+limit %(seed_limit)s
 """
 _READ_NODE_ROWS = """
 with target as materialized (
@@ -175,7 +177,9 @@ _MAX_RESULT_HITS = 500
 _MAX_BRIEF_ROOTS = 50
 _MAX_BRIEF_HISTORY_TOTAL = 1_000
 _MAX_RELATION_ASSERTIONS = 500
-_CANDIDATE_LIMIT = 50
+# Both indexes still nominate up to 50. Bound the expensive two-hop proof
+# expansion after rank fusion on the free cloud runtime.
+_CANDIDATE_LIMIT = 8
 _RERANK_LIMIT = 40
 _EMBEDDING_MODEL = "@cf/baai/bge-m3"
 _EMBEDDING_DIMENSIONS = 1024
@@ -671,6 +675,7 @@ class PostgresGraphSearchPort:
         rows = _query_rows(self._fetch_rows, _SEARCH_CANDIDATES, {
             "owner_id": owner_id,
             "query": lexical_query,
+            "seed_limit": _CANDIDATE_LIMIT,
             "embedding": "[" + ",".join(format(value, ".8g") for value in embedding) + "]",
         })
         if len(rows) > _CANDIDATE_LIMIT:

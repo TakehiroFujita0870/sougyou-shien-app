@@ -166,6 +166,7 @@ try {
     edge_types: "ARRAY['DERIVED_FROM']::text[]",
     max_depth: '128',
     target_limit: '2',
+    seed_limit: '8',
     row_limit: '2001',
     node_id: "'search-seed'",
   };
