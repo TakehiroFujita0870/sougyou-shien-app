@@ -22,6 +22,7 @@ from nebula.founder_graph_read import (
     GraphReadError,
     GraphReadNotFoundError,
     SearchPage,
+    SearchHit,
     GraphReadUnavailableError,
 )
 
@@ -208,19 +209,43 @@ async def search_graph(
     )
     embedding = _embedding_vector(embedding_result)
 
+    exact_continuation_id: str | None = None
+    search_cursor = cursor
     try:
         async with cursor_transaction(env, write=False) as read_cursor:
-            prepared = PostgresGraphSearchPort(
+            port = PostgresGraphSearchPort(
                 _fetch_rows(read_cursor),
                 owner_id=normalized_owner,
                 query_tokenizer=query_tokenizer,
-            ).prepare_search(
+            )
+            exact_title = port.exact_title_match(
+                normalized_query,
+                owner_id=normalized_owner,
+                lexical_query=lexical_query,
+            )
+            first_page = cursor is None or not cursor.lstrip("0")
+            if exact_title is not None and first_page:
+                exact_page = SearchPage(
+                    (SearchHit(exact_title, 1.0, (), (), ()),),
+                    "1",
+                )
+                if result_projector is None:
+                    return exact_page
+                return result_projector(exact_page, _fetch_rows(read_cursor))
+            if exact_title is not None:
+                exact_continuation_id = exact_title.id
+                try:
+                    search_cursor = str(max(0, int(cursor) - 1))
+                except (TypeError, ValueError, OverflowError):
+                    raise GraphReadError("cursor must be a non-negative integer") from None
+            prepared = port.prepare_search(
                 normalized_query,
                 owner_id=normalized_owner,
                 embedding=embedding,
                 limit=limit,
-                cursor=cursor,
+                cursor=search_cursor,
                 timeout_ms=timeout_ms,
+                exclude_result_ids=(exact_continuation_id,) if exact_continuation_id else (),
             )
     except (GraphReadError, GraphReadNotFoundError):
         raise
@@ -261,6 +286,12 @@ async def search_graph(
                 query_tokenizer=query_tokenizer,
             )
             page = port.finish_search(prepared, rerank_scores=rerank_scores, timeout_ms=timeout_ms)
+            if exact_continuation_id is not None and page.next_cursor is not None:
+                try:
+                    external_cursor = str(int(page.next_cursor) + 1)
+                except (TypeError, ValueError, OverflowError):
+                    raise GraphReadError("search returned an invalid continuation cursor") from None
+                page = SearchPage(page.hits, external_cursor)
             if result_projector is None:
                 return page
             return result_projector(page, _fetch_rows(read_cursor))

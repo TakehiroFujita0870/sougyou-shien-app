@@ -28,6 +28,7 @@ from nebula.founder_graph_postgres_search import (
     _READ_NODE_FAMILIES,
     _READ_NODE_ROWS,
     _SEARCH_CANDIDATES,
+    _EXACT_TITLE_CANDIDATES,
     _record,
     _record_from_row,
     _validate_revision_family_depth,
@@ -141,6 +142,14 @@ class _SyntheticTransaction:
     def fetch(self, sql: str, params: Mapping[str, object]):
         parameters = dict(params)
         self.calls.append((sql, parameters))
+        if sql == _EXACT_TITLE_CANDIDATES:
+            matches = []
+            for row in self.candidate_rows:
+                view = self.port._fetcher.fetch(row["node_id"], owner_id=OWNER)
+                projection = self.port._mcp_reads._project_view(view)
+                if projection is not None and projection["title"] == parameters["title"]:
+                    matches.append(row)
+            return sorted(matches, key=lambda row: row["node_id"])[:2]
         if sql == _SEARCH_CANDIDATES:
             return list(self.candidate_rows)
         if sql == _FETCH_MANY_TARGETS:
@@ -235,6 +244,78 @@ def test_prepare_expands_hybrid_seed_with_the_shared_two_hop_projection() -> Non
     assert candidate_call["owner_id"] == OWNER
     assert candidate_call["query"] == '"Founder" OR "seed"'
     assert tx.calls and all("%(owner_id)s" in sql or "search_candidates" in sql for sql, _ in tx.calls)
+
+
+def test_exact_title_fast_path_requires_one_current_shareable_canonical_match():
+    assert "with lexical_candidates as materialized" in _EXACT_TITLE_CANDIDATES
+    assert "limit 50" in _EXACT_TITLE_CANDIDATES
+    assert "pg_input_is_valid" in _EXACT_TITLE_CANDIDATES
+    assert "else '{}'::jsonb" in _EXACT_TITLE_CANDIDATES
+    assert "node.payload->>'title'" in _EXACT_TITLE_CANDIDATES
+    assert "node.p->>'title'" not in _EXACT_TITLE_CANDIDATES
+
+    idea = Idea(
+        owner_id=OWNER, id="exact-title", title="福島で小さく創業する",
+        summary="Synthetic exact title fixture", egress_policy=EgressPolicy.SHAREABLE,
+    )
+    tx = _SyntheticTransaction((idea,), (), idea.id)
+
+    matched = tx.port.exact_title_match(
+        idea.title, owner_id=OWNER, lexical_query='"福島" OR "創業"',
+    )
+
+    assert matched is not None
+    assert matched.id == idea.id
+    assert matched.title == idea.title
+    exact_call = next(params for sql, params in tx.calls if sql == _EXACT_TITLE_CANDIDATES)
+    assert exact_call == {
+        "owner_id": OWNER,
+        "title": idea.title,
+        "query": '"福島" OR "創業"',
+    }
+    assert not any(sql == _SEARCH_CANDIDATES for sql, _params in tx.calls)
+
+
+def test_exact_title_fast_path_falls_back_for_ambiguous_or_stale_matches():
+    first = Idea(
+        owner_id=OWNER, id="exact-a", title="Synthetic shared title",
+        egress_policy=EgressPolicy.SHAREABLE,
+    )
+    second = Idea(
+        owner_id=OWNER, id="exact-b", title="Synthetic shared title",
+        egress_policy=EgressPolicy.SHAREABLE,
+    )
+    ambiguous = _SyntheticTransaction((first, second), (), first.id)
+    second_view = ambiguous.port._fetcher.fetch(second.id, owner_id=OWNER)
+    second_text = public_search_text(second_view)
+    ambiguous.candidate_rows.append({
+        "owner_id": OWNER,
+        "element_id": f"archive:{second.id}",
+        "node_id": second.id,
+        "node_type": second_view.node_type,
+        "search_text": second_text,
+        "document_hash": public_search_hash(second_view),
+        "egress_policy": EgressPolicy.SHAREABLE.value,
+        "is_current": True,
+        "deleted": False,
+        "model_id": "@cf/baai/bge-m3",
+        "score": 0.03,
+    })
+    ambiguous.rows[second.id] = _stored_node(second)
+    ambiguous.nodes[second.id] = second
+
+    assert ambiguous.port.exact_title_match(
+        first.title, owner_id=OWNER, lexical_query='"Synthetic"',
+    ) is None
+    assert not any(sql == _FETCH_MANY_TARGETS for sql, _params in ambiguous.calls)
+
+    stale = _SyntheticTransaction((first,), (), first.id)
+    stale.candidate_rows[0]["search_text"] = "stale old title"
+    stale.candidate_rows[0]["document_hash"] = hashlib.sha256(b"stale old title").hexdigest()
+
+    assert stale.port.exact_title_match(
+        first.title, owner_id=OWNER, lexical_query='"Synthetic"',
+    ) is None
 
 
 def test_internal_structural_edges_are_excluded_from_neighborhood_expansion() -> None:
