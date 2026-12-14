@@ -19,6 +19,7 @@ from search_runtime import INFERENCE_SCOPE, search_graph
 
 
 _GENERIC_UNAVAILABLE = "search is unavailable"
+_MAX_CLOUD_PAGE_SIZE = 3
 
 
 def _unavailable() -> GraphReadUnavailableError:
@@ -138,7 +139,9 @@ async def search_mcp(
         return McpReadSurface(reads).call("search", payload, owner_id=owner)
 
     query = payload["query"]
-    limit = payload.get("limit", 20)
+    # Proving every returned path consumes Worker CPU. The search port builds
+    # its continuation from the number actually returned.
+    limit = min(payload.get("limit", 20), _MAX_CLOUD_PAGE_SIZE)
     cursor = payload.get("cursor")
     result = await search_graph_runner(
         env,

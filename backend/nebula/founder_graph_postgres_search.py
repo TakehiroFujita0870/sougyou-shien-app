@@ -579,7 +579,7 @@ class PostgresGraphSearchPort:
             normalized_query, owner_id=owner, embedding=vector, limit=limit, cursor=cursor,
             timeout_ms=timeout_ms,
         )
-        rerank_hits = page.hits[:_RERANK_LIMIT]
+        rerank_hits = page.hits[:_CANDIDATE_LIMIT]
         contexts = tuple(self._safe_context(hit, owner) for hit in rerank_hits)
         hashes = {hit.node.id: sha256(context.encode("utf-8")).hexdigest()
                   for hit, context in zip(rerank_hits, contexts, strict=True)}
@@ -618,8 +618,8 @@ class PostgresGraphSearchPort:
             limit=prepared.limit, cursor=prepared.cursor, timeout_ms=timeout_ms,
         )
         current_contexts = tuple(self._safe_context(hit, prepared.owner_id)
-                                  for hit in current_page.hits[:_RERANK_LIMIT])
-        current_ids = tuple(hit.node.id for hit in current_page.hits[:_RERANK_LIMIT])
+                                  for hit in current_page.hits[:_CANDIDATE_LIMIT])
+        current_ids = tuple(hit.node.id for hit in current_page.hits[:_CANDIDATE_LIMIT])
         current_hashes = {
             node_id: sha256(context.encode("utf-8")).hexdigest()
             for node_id, context in zip(current_ids, current_contexts, strict=True)
