@@ -31,7 +31,9 @@ from .founder_graph_write import GraphReadSnapshot
 
 
 _PAGE_SIZE = 1000
-_NODE_PAGE = """SELECT n.element_id,n.record::text AS record
+_NODE_PAGE = """SELECT n.element_id,
+       (n.record #- '{properties,search_embedding}'
+                  #- '{properties,search_embedding_e5base}')::text AS record
 FROM nebula_graph.read_nodes n
 WHERE n.record->'properties'->>'owner_id'=%(owner_id)s
   AND n.element_id>%(after)s
@@ -39,7 +41,10 @@ ORDER BY n.element_id
 LIMIT %(limit)s"""
 _EDGE_PAGE = """SELECT r.element_id AS edge_element_id,
        r.source_element_id,r.target_element_id,r.record::text AS edge_record,
-       s.record::text AS source_record,t.record::text AS target_record
+       s.record->'properties'->>'id' AS source_id,
+       s.record->'properties'->>'owner_id' AS source_owner_id,
+       t.record->'properties'->>'id' AS target_id,
+       t.record->'properties'->>'owner_id' AS target_owner_id
 FROM nebula_graph.read_relationships r
 JOIN nebula_graph.read_nodes s ON s.element_id=r.source_element_id
 JOIN nebula_graph.read_nodes t ON t.element_id=r.target_element_id
@@ -244,6 +249,22 @@ class PostgresGraphAdminReadPort:
             raise GraphReadNotFoundError("node was not found")
         return self._fetcher.fetch(node_id, owner_id=owner_id)
 
+    def fetch_many(self, node_ids: Sequence[str], *, owner_id: str) -> dict[str, Any]:
+        """Batch audit reads while retaining the ordinary strict family checks."""
+        if owner_id != self._owner_id:
+            return self._fetcher.fetch_many(node_ids, owner_id=owner_id)
+        if (
+            not isinstance(node_ids, Sequence) or isinstance(node_ids, (str, bytes))
+            or len(node_ids) > 50
+            or any(not isinstance(identity, str) or not identity.strip() or len(identity) > 200
+                   for identity in node_ids)
+        ):
+            return self._fetcher.fetch_many(node_ids, owner_id=owner_id)
+        self._load_inventory()
+        visible_ids = [identity.strip() for identity in node_ids
+                       if identity.strip() not in self._raw_only_node_ids]
+        return self._fetcher.fetch_many(visible_ids, owner_id=owner_id)
+
     def fetch_idea_brief(self, idea_id: str, *, owner_id: str) -> dict[str, Any]:
         return self._brief_reader.fetch_idea_brief(idea_id, owner_id=owner_id)
 
@@ -401,30 +422,21 @@ class PostgresGraphAdminReadPort:
                     continue
                 source_element = row.get("source_element_id")
                 target_element = row.get("target_element_id")
+                source_id = element_to_identity.get(source_element)
+                target_id = element_to_identity.get(target_element)
                 if (
                     edge.get("start_node_element_id") != source_element
                     or edge.get("end_node_element_id") != target_element
-                    or element_to_identity.get(source_element) is None
-                    or element_to_identity.get(target_element) is None
+                    or source_id is None
+                    or target_id is None
+                    or row.get("source_id") != source_id
+                    or row.get("target_id") != target_id
+                    or row.get("source_owner_id") != self._owner_id
+                    or row.get("target_owner_id") != self._owner_id
                     or not isinstance(edge.get("type"), str) or not edge["type"]
                 ):
                     raise GraphReadNotFoundError("admin graph record was not found")
-                source_record = _decode_record(
-                    row.get("source_record"), expected_type="node", element_id=source_element,
-                )
-                target_record = _decode_record(
-                    row.get("target_record"), expected_type="node", element_id=target_element,
-                )
-                if (
-                    source_record["properties"].get("owner_id") != self._owner_id
-                    or target_record["properties"].get("owner_id") != self._owner_id
-                    or source_record["properties"].get("id") != element_to_identity[source_element]
-                    or target_record["properties"].get("id") != element_to_identity[target_element]
-                ):
-                    raise GraphReadNotFoundError("admin graph record was not found")
                 edge_ids.add(edge_id)
-                source_id = element_to_identity[source_element]
-                target_id = element_to_identity[target_element]
                 relation = edge["type"]
                 edges.append((source_id, relation, target_id))
                 if properties.get("status") is not None:

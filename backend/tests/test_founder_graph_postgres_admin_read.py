@@ -24,7 +24,7 @@ from nebula.founder_graph_postgres_admin_read import (
     _EDGE_PAGE,
     _NODE_PAGE,
 )
-from nebula.founder_graph_postgres_mcp_read import _FETCH_FAMILY
+from nebula.founder_graph_postgres_mcp_read import _FETCH_FAMILY, _FETCH_MANY_TARGETS
 from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError
 from nebula.graph_admin_audit import safe_graph
 from nebula.graph_admin_mcp import GraphAdminSurface
@@ -104,7 +104,11 @@ class SyntheticAdminDb:
                 and row["element_id"] > params["after"]
             ]
             rows.sort(key=lambda row: row["element_id"])
-            return rows[:params["limit"]]
+            page = deepcopy(rows[:params["limit"]])
+            for row in page:
+                row["record"]["properties"].pop("search_embedding", None)
+                row["record"]["properties"].pop("search_embedding_e5base", None)
+            return page
         if sql == _EDGE_PAGE:
             by_element = {row["element_id"]: row for row in self.nodes}
             rows = []
@@ -126,11 +130,47 @@ class SyntheticAdminDb:
                     continue
                 rows.append({
                     **deepcopy(edge),
-                    "source_record": deepcopy(source["record"]),
-                    "target_record": deepcopy(target["record"]),
+                    "source_id": source["record"]["properties"].get("id"),
+                    "source_owner_id": source["record"]["properties"].get("owner_id"),
+                    "target_id": target["record"]["properties"].get("id"),
+                    "target_owner_id": target["record"]["properties"].get("owner_id"),
                 })
             rows.sort(key=lambda row: row["edge_element_id"])
             return rows[:params["limit"]]
+        if sql == _FETCH_MANY_TARGETS:
+            rows = []
+            requested = set(params["node_ids"])
+            matching = [
+                row for row in self.nodes
+                if row["record"]["properties"].get("owner_id") == params["owner_id"]
+                and row["record"]["properties"].get("id") in requested
+            ]
+            matching.sort(key=lambda row: (
+                row["record"]["properties"].get("id", ""), row["element_id"],
+            ))
+            seen = {}
+            for row in matching:
+                record = row["record"]
+                properties = record["properties"]
+                identity = properties["id"]
+                if seen.get(identity, 0) >= params["target_limit"]:
+                    continue
+                seen[identity] = seen.get(identity, 0) + 1
+                rows.append({
+                    "seed_id": identity,
+                    "element_id": row["element_id"],
+                    "labels": record["labels"],
+                    "id": identity,
+                    "owner_id": properties.get("owner_id"),
+                    "node_type": properties.get("node_type"),
+                    "status": properties.get("status"),
+                    "revision": properties.get("revision"),
+                    "supersedes_id": properties.get("supersedes_id"),
+                    "egress_policy": properties.get("egress_policy"),
+                    "payload_json": properties.get("payload_json"),
+                    "depth": 0,
+                })
+            return rows
         if sql == _FETCH_FAMILY:
             matching = [
                 row for row in self.nodes
@@ -204,6 +244,69 @@ def test_inventory_uses_all_owner_keyset_pages_without_a_visual_node_limit():
     assert all(page["owner_id"] == OWNER and page["limit"] == 1000 for page in pages)
     assert pages[1]["after"] == "node:claim-0999"
     assert pages[2]["after"] == "node:claim-1004"
+
+
+def test_audit_batches_canonical_reads_without_changing_page_or_summary_contract():
+    count = 121
+    nodes = [
+        _stored_node(Claim(
+            owner_id=OWNER, id=f"shareable-claim-{index:03}",
+            text=f"synthetic body {index}", confidence=0.5,
+            egress_policy=EgressPolicy.SHAREABLE,
+        ))
+        for index in range(count)
+    ]
+    db = SyntheticAdminDb(nodes)
+    reader = PostgresGraphAdminReadPort(db.fetch, owner_id=OWNER)
+
+    surface = GraphAdminSurface(AdminComposition(reader), reader)
+    result = surface.call(
+        "audit_graph", {"limit": 1}, owner_id=OWNER,
+    )
+
+    batch_queries = [sql for sql, _params in db.calls if sql == _FETCH_MANY_TARGETS]
+    assert len(batch_queries) == 3
+    assert all(len(params["node_ids"]) <= 50 for sql, params in db.calls if sql == _FETCH_MANY_TARGETS)
+    assert not any(sql == _FETCH_FAMILY for sql, _params in db.calls)
+    assert result["collection"] == "nodes"
+    assert result["total"] == result["summary"]["node_count"] == count
+    assert len(result["results"]) == 1
+    assert "synthetic body" not in json.dumps(result, ensure_ascii=False)
+
+    next_page = surface.call(
+        "audit_graph", {"limit": 1, "cursor": result["next_cursor"]}, owner_id=OWNER,
+    )
+    assert next_page["snapshot_id"] == result["snapshot_id"]
+    assert next_page["summary"] == result["summary"]
+    assert next_page["total"] == result["total"]
+    assert next_page["results"][0]["id"] != result["results"][0]["id"]
+    assert len([sql for sql, _params in db.calls if sql == _FETCH_MANY_TARGETS]) == 6
+
+
+def test_audit_keeps_a_private_newer_revision_from_exposing_its_public_predecessor():
+    predecessor = Asset(
+        owner_id=OWNER, id="shareable-predecessor", name="synthetic predecessor",
+        egress_policy=EgressPolicy.SHAREABLE, status=Status.SUPERSEDED, revision=1,
+    )
+    private_successor = Asset(
+        owner_id=OWNER, id="private-successor", name="private synthetic successor",
+        egress_policy=EgressPolicy.LOCAL_ONLY, status=Status.ACTIVE, revision=2,
+        supersedes_id=predecessor.id,
+    )
+    reader = PostgresGraphAdminReadPort(
+        SyntheticAdminDb([_stored_node(predecessor), _stored_node(private_successor)]).fetch,
+        owner_id=OWNER,
+    )
+
+    result = GraphAdminSurface(AdminComposition(reader), reader).call(
+        "audit_graph", {}, owner_id=OWNER,
+    )
+
+    serialized = json.dumps(result, ensure_ascii=False)
+    assert result["summary"]["node_count"] == 0
+    assert predecessor.id not in serialized
+    assert private_successor.id not in serialized
+    assert private_successor.name not in serialized
 
 
 def _legacy_evidence_fixture():
@@ -489,3 +592,17 @@ def test_hidden_source_asset_and_claim_validate_original_embedding_then_decode_s
     bad_reader = PostgresGraphAdminReadPort(SyntheticAdminDb([stale]).fetch, owner_id=OWNER)
     with pytest.raises(GraphReadNotFoundError):
         bad_reader.inventory()
+
+
+def test_admin_inventory_sql_omits_vectors_and_redundant_edge_endpoint_records():
+    assert "#- '{properties,search_embedding}'" in _NODE_PAGE
+    assert "#- '{properties,search_embedding_e5base}'" in _NODE_PAGE
+    assert "source_record" not in _EDGE_PAGE
+    assert "target_record" not in _EDGE_PAGE
+
+    nodes, edges, _source, _target, _assertion = _relation_fixture()
+    rows = SyntheticAdminDb(nodes, edges).fetch(
+        _EDGE_PAGE, {"owner_id": OWNER, "after": "", "limit": 1000},
+    )
+    assert rows
+    assert all("source_record" not in row and "target_record" not in row for row in rows)
