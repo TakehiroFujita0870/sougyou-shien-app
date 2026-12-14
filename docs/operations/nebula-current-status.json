@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-14T00:18:51Z",
+  "updated_at": "2026-12-14T00:27:01Z",
   "baseline_main": "3b939fbba5ea",
   "items": [
     {
@@ -23,8 +23,8 @@
     {
       "id": "cloud_search_index", "title": "共有可能な記録のクラウド検索索引", "scope": "owner-shareable-resumable-hybrid-search-index",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
-      "note": "初期索引を最後まで作成し、本人専用のクラウド内部MCPで日本語検索を確認した。日本語キーワードと意味検索の順位を合わせ、上位8件から根拠を検証して2段先までたどる。キーワードと意味検索は全共有対象を母集団とする。ChatGPT画面からの通常接続への切替はcloud_product_cutoverで扱う。",
-      "evidence": [{"recorded_at": "2026-12-12T01:25:37Z", "scope": "owner-shareable-resumable-hybrid-search-index", "result": "partial", "reference": "PR #501、main 449eea8c009a。索引unit11件・index runtime6件・search runtime11件、合成PG17のtrigger/旧版無効化/共有範囲/排他/権限/再試行境界が成功。独立レビューで最後の試行の版変更による待機停止を修正。DB適用後も元1117ノード/441関係・public6表を保持し、作業表0/索引0、一般アプリとreaderの作業表権限なし。"}, {"recorded_at":"2026-12-14T00:18:51Z","scope":"owner-shareable-resumable-hybrid-search-index","result":"passed","reference":"専用Worker 69c8a5f0。全220件の未処理から再開して待ち・処理中・失敗0。検索文書は異なる266件、全件共有可・現行・ベクトルあり。本人専用MCPの日本語2問で各HTTP 200と関連する結果3件。手動停止中に15分定期処理1回のsuccessと待ち1件減・登録1件増を観測。検索の速度分布と品質比較は未測定。"}]
+      "note": "共有可の現行記録で初期索引を作成した。日本語キーワードと意味検索の順位を統合し、上位8件から根拠を確認して2段先までたどる。再順位付けは上位8件、クラウドMCPの返却は1ページ最大3件で、続きを取得できる。通常のChatGPT接続への切替はcloud_product_cutoverを参照。",
+      "evidence": [{"recorded_at": "2026-12-12T01:25:37Z", "scope": "owner-shareable-resumable-hybrid-search-index", "result": "partial", "reference": "PR #501、main 449eea8c009a。索引unit11件・index runtime6件・search runtime11件、合成PG17のtrigger/旧版無効化/共有範囲/排他/権限/再試行境界が成功。独立レビューで最後の試行の版変更による待機停止を修正。DB適用後も元1117ノード/441関係・public6表を保持し、作業表0/索引0、一般アプリとreaderの作業表権限なし。"}, {"recorded_at":"2026-12-14T00:18:51Z","scope":"owner-shareable-resumable-hybrid-search-index","result":"passed","reference":"専用Worker 69c8a5f0。全220件の未処理から再開して待ち・処理中・失敗0。検索文書は異なる266件、全件共有可・現行・ベクトルあり。本人専用MCPの日本語2問で各HTTP 200と関連する結果3件。手動停止中に15分定期処理1回のsuccessと待ち1件減・登録1件増を観測。検索の速度分布と品質比較は未測定。"}, {"recorded_at":"2026-12-14T00:27:01Z","scope":"owner-shareable-resumable-hybrid-search-index","result":"passed","reference":"実配備d7246772。件数指定なしの日本語検索で既知の題名が1ページ目に一致。1・2ページ目に3件ずつ、6件すべて異なる記録を確認。別の自然な日本語質問も件数指定なしで関連する3件を返した。公式SQLで索引266件・待ち0を再確認。"}]
     },
     {
       "id": "cloud_idea_write", "title": "クラウドのアイデア編集・削除復元", "scope": "private-postgres-idea-ui-commands-and-gateway-authorization",
