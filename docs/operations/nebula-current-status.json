@@ -1,7 +1,13 @@
 {
-  "updated_at": "2026-12-19T04:50:43Z",
-  "baseline_main": "a3e2195739b1",
+  "updated_at": "2026-12-19T05:19:36Z",
+  "baseline_main": "cc55bb0eca35",
   "items": [
+    {
+      "id": "constellation_preview", "title": "点と線で描く星図の合成試作", "scope": "constellation-desktop-synthetic",
+      "implementation": "implemented", "verification": "passed", "delivery": "working_tree", "runtime": "not_deployed", "next_action": "verify",
+      "note": "R-9 の本人向け試作のみ。通常の画面には未反映。実データとの照合は R-5a、通常反映は R-7 後。",
+      "evidence": [{"recorded_at": "2026-12-19T05:19:36Z", "scope": "constellation-desktop-synthetic", "result": "passed", "reference": "本人用の nebula-sky.html を PC 1280×720 で確認。合成 129 件と 500 件の点、名前と端の選択、強調、拡大、根拠、出典の別タブ、星雲の切替と全体復帰を検査。合成応答を使い現行画面との往復と再選択も確認。"}]
+    },
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "not_started", "verification": "not_verified", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
