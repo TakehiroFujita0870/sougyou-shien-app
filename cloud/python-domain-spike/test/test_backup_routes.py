@@ -40,6 +40,17 @@ class BackupRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(trace[-1], "committed")
         self.assertEqual(len(trace), 3)
 
+    async def test_relational_snapshot_never_reads_the_frozen_source(self):
+        @asynccontextmanager
+        async def transaction(_env, *, write=False):
+            self.assertFalse(write)
+            yield database.RelationalCursor(object())
+        with patch.object(database, "cursor_transaction", transaction), patch.object(
+            backup_routes, "export_snapshot", side_effect=AssertionError("legacy read")
+        ), patch.object(backup_routes, "relational_snapshot", return_value=b"synthetic v2") as export:
+            self.assertEqual(await backup_routes.route_backup_request(request(), object()), b"synthetic v2")
+            export.assert_called_once()
+
     async def test_failed_commit_cannot_return_private_export_bytes(self):
         @asynccontextmanager
         async def transaction(_env, *, write=False):

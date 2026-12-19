@@ -75,6 +75,9 @@ class FakeCursor:
     def execute(self, sql, params=None):
         self.statements.append((sql, params))
 
+    def fetchone(self):
+        return ("5s", False)
+
     def fetchall(self):
         return []
 
@@ -317,6 +320,32 @@ class DatabaseTransactionTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(connection.committed)
             self.assertTrue(connection.db_cursor.closed)
             self.assertTrue(connection.closed)
+
+    async def test_database_marker_selects_one_store_for_the_entire_transaction(self):
+        for write in (False, True):
+            connection = FakeConnection()
+            connection.db_cursor.fetchone = lambda: ("5s", True)
+            with patch.object(database.dbapi, "connect", lambda **_kwargs: connection):
+                async with database.cursor_transaction(self.bindings(), write=write) as cursor:
+                    self.assertIsInstance(cursor, database.RelationalCursor)
+                    queries = [sql for sql, _ in connection.db_cursor.statements]
+                    self.assertIn("to_regclass", queries[-1])
+                    self.assertEqual(sum("pg_advisory_xact_lock_shared" in sql for sql in queries), int(write))
+                    if write:
+                        self.assertIn("nebula-route:owner-mvp", queries[-2])
+                    cursor.execute("select * from nebula_graph.read_nodes")
+                    self.assertIn("nebula_graph.typed_nodes", connection.db_cursor.statements[-1][0])
+            self.assertTrue(connection.committed)
+
+    async def test_unknown_database_marker_never_uses_an_older_store(self):
+        connection = FakeConnection()
+        connection.db_cursor.fetchone = lambda: ("5s", None)
+        with patch.object(database.dbapi, "connect", lambda **_kwargs: connection):
+            with self.assertRaises(database.DatabaseUnavailable):
+                async with database.cursor_transaction(self.bindings(), write=True):
+                    self.fail("invalid route")
+        self.assertTrue(connection.rolled_back)
+        self.assertFalse(connection.committed)
 
     async def test_commit_failure_rolls_back_closes_and_cannot_succeed(self):
         connection = FakeConnection(fail_commit=True)
