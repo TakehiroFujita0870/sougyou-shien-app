@@ -330,9 +330,8 @@ class DatabaseTransactionTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIsInstance(cursor, database.RelationalCursor)
                     queries = [sql for sql, _ in connection.db_cursor.statements]
                     self.assertIn("to_regclass", queries[-1])
-                    self.assertEqual(sum("pg_advisory_xact_lock_shared" in sql for sql in queries), int(write))
-                    if write:
-                        self.assertIn("nebula-route:owner-mvp", queries[-2])
+                    self.assertIn("runtime_receipts IN ACCESS SHARE MODE", queries[-2])
+                    self.assertFalse(any("SELECT" in sql for sql in queries[:-2]))
                     cursor.execute("select * from nebula_graph.read_nodes")
                     self.assertIn("nebula_graph.typed_nodes", connection.db_cursor.statements[-1][0])
             self.assertTrue(connection.committed)

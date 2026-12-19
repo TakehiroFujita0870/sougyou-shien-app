@@ -46,14 +46,10 @@ async def cursor_transaction(env: Any, *, write: bool = False) -> AsyncIterator[
             access = "READ WRITE" if write else "READ ONLY"
             isolation = "READ COMMITTED" if write else "REPEATABLE READ"
             cursor.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation} {access}")
-            # A writer must choose its route *after* a concurrent switch finishes.
-            # Separate statements give READ COMMITTED a fresh catalog snapshot.
+            # The operator takes ACCESS EXCLUSIVE on the same, stable table.
+            # Lock before the first SELECT fixes the reader's snapshot.
             cursor.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-            if write:
-                cursor.execute(
-                    "SELECT pg_catalog.pg_advisory_xact_lock_shared("
-                    "pg_catalog.hashtextextended('nebula-route:owner-mvp',0))"
-                )
+            cursor.execute("LOCK TABLE nebula_graph.runtime_receipts IN ACCESS SHARE MODE")
             cursor.execute(
                 "SELECT pg_catalog.current_setting('statement_timeout'),"
                 "pg_catalog.to_regclass('nebula_graph.relational_live') IS NOT NULL"

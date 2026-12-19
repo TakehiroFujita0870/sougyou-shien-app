@@ -50,8 +50,9 @@ archive/restore and persistent replay without changing original records.
 
 Each transaction selects its storage from the database marker
 `nebula_graph.relational_live`. The marker and writer privileges move in one
-transaction. Marker lookup failures abort that request. The owner lock and
-insert permissions fence any requests that were open before the switch.
+transaction. Both roles take ACCESS SHARE on the stable runtime_receipts
+table before their first SELECT. The switch takes ACCESS EXCLUSIVE there
+before the owner write lock. Marker lookup failures abort that request.
 In relational mode the private exporter reads the versioned tables, receipts,
 migration map and recovery journal from the same snapshot. It retains the
 original limits and includes a checksum per table, including empty tables.
