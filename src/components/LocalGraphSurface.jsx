@@ -6,7 +6,7 @@ export { semanticGraphData } from './localGraphData.js';
 
 
 
-export function LocalGraphSurface({ client, onOpenServices }) {
+export function LocalGraphSurface({ client, onOpenServices, sky = false }) {
   const [graph, setGraph] = useState({ status: 'loading', nodes: [], edges: [], truncated: false });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -29,7 +29,7 @@ export function LocalGraphSurface({ client, onOpenServices }) {
       {graph.citations_unavailable && <p role="status" className="local-graph__limit">
         出典とのつながりを読み込めませんでした。<button type="button" onClick={() => setAttempt(value => value + 1)}>再試行</button>
       </p>}
-      <GraphCanvas client={client} nodes={semanticGraph.nodes} edges={semanticGraph.edges} />
+      <GraphCanvas sky={sky} client={client} nodes={semanticGraph.nodes} edges={semanticGraph.edges} />
       {graph.truncated && <p className="local-graph__limit">表示件数の上限に達しました。全体ではなく一部を表示しています。</p>}
     </>}
   </main>;

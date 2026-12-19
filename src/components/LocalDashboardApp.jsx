@@ -12,7 +12,7 @@ export function LocalDashboardApp() {
   if (!client.current) client.current = createLocalDashboardClient();
   const openServices = () => setPage('local-services');
   return <LocalDashboardShell activePage={page} onSelect={setPage}>
-    {page === 'graph' ? <LocalGraphSurface client={client.current} onOpenServices={openServices} />
+    {page === 'graph' ? <LocalGraphSurface sky={import.meta.env.VITE_NEBULA_SKY !== 'off'} client={client.current} onOpenServices={openServices} />
       : page === 'local-services' ? <LocalControlDashboard client={client.current} serviceOnly />
         : <LocalHomeSurface client={client.current} onOpenServices={openServices} />}
   </LocalDashboardShell>;
