@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-19T05:51:10Z",
-  "baseline_main": "9dec87f50a19",
+  "updated_at": "2026-12-19T05:55:17Z",
+  "baseline_main": "68f44ec5895e",
   "items": [
     {
       "id": "constellation_preview", "title": "点と線で描く星図の合成試作", "scope": "constellation-desktop-synthetic",
@@ -11,12 +11,13 @@
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "R-3b の根拠付き関係まで隔離確認。次は調査・処理履歴の照合。",
+      "note": "R-3a・3b の新表を隔離環境で検証。次は R-4 の全行対応と往復変換。稼働中の保存先は維持。",
       "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"},
         {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-relational-read-proof", "result": "passed", "reference": "R-1・2。合成の現行案、旧版、複数の判断基準と支持・反証を一案一行で照合。本番の旧章・前版・根拠の明示参照は読取集計のみ。旧引用の位置は補完しない。"},
         {"recorded_at": "2026-12-19T05:37:34Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-3a。scripts/cloud/test-relational.py で PostgreSQL 17 の台帳・案・資産・旧章、競合、復元、別所有者の参照と非公開メモの拒否を隔離検証。"},
         {"recorded_at": "2026-12-19T05:47:19Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "出典の版と日本語の引用範囲・原文の照合値、主張なしの旧根拠、章ごとの参照、版違いと後付けの拒否を隔離環境で確認。"},
-        {"recorded_at": "2026-12-19T05:51:10Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "出典と関係の所有者、種類、版・章・引用位置、根拠の順序、期間、過去の参照の保持を PostgreSQL 17 で検査。表示時の有効性や共有可否には既存判定を用いる。"}]
+        {"recorded_at": "2026-12-19T05:51:10Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "出典と関係の所有者、種類、版・章・引用位置、根拠の順序、期間、過去の参照の保持を PostgreSQL 17 で検査。表示時の有効性や共有可否には既存判定を用いる。"},
+        {"recorded_at": "2026-12-19T05:55:17Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "調査許諾の変更と試行、候補の未提出・空・失敗、旧監査と削除済み参照を合成試験。旧形式の日次保全を本人の鍵で照合し、隔離 PostgreSQL に復元した。新形式の保全は別検査。"}]
     },
     {
       "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
