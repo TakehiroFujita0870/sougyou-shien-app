@@ -1,5 +1,6 @@
 import pytest
 
+from nebula.founder_graph_postgres_brief_read import _BRIEF_HISTORY
 from nebula.founder_graph_postgres_index import _INDEX_NODE_IDENTITY
 from nebula.founder_graph_postgres_mcp_read import _FETCH_FAMILY, _FETCH_MANY_TARGETS
 from nebula.founder_graph_postgres_search import (
@@ -10,7 +11,7 @@ from nebula.founder_graph_postgres_relational_search import relational_search_sq
 
 @pytest.mark.parametrize("query", [
     _FETCH_FAMILY, _FETCH_MANY_TARGETS, _READ_NODE_ROWS, _READ_NODE_FAMILIES,
-    _READ_ASSERTION_FAMILIES, _READ_NEIGHBORHOOD_EDGES, _INDEX_NODE_IDENTITY,
+    _READ_ASSERTION_FAMILIES, _READ_NEIGHBORHOOD_EDGES, _INDEX_NODE_IDENTITY, _BRIEF_HISTORY,
 ])
 def test_only_known_queries_are_rewritten(query):
     typed = (query.replace("nebula_graph.base_nodes", "nebula_graph.typed_nodes")

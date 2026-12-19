@@ -7,6 +7,7 @@ from nebula.founder_graph import Asset, EgressPolicy, Idea, Source, SourceRevisi
 from nebula.founder_graph_job_store import JobConflictError
 from nebula.idea_brief import IdeaBriefVersion
 from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService
+from nebula.founder_graph_postgres_brief_read import _BRIEF_HISTORY
 from nebula.founder_graph_postgres_brief_write import PostgresIdeaBriefWriteService
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
 from nebula.founder_graph_postgres_idea_write import PostgresIdeaWriteService
@@ -74,6 +75,15 @@ def check(connect):
                 brief, expected_latest_revision=None, idempotency_key="replay-brief-save")
         assert transaction(save_brief).target_id == brief.id
         assert transaction(save_brief).replayed
+        def verify_history():
+            params = {"owner_id": owner, "root_id": idea.id, "row_limit": 2}
+            raw.execute(_BRIEF_HISTORY.replace("nebula_graph.read_nodes", "nebula_graph.typed_nodes"), params)
+            expected = raw.fetchall()
+            assert len(expected) == 1 and expected[0][0] == brief.id
+            assert cursor.execute(_BRIEF_HISTORY, params).fetchall() == expected
+            for miss in ({"owner_id": "other"}, {"root_id": "different"}):
+                assert not cursor.execute(_BRIEF_HISTORY, params | miss).fetchall()
+        transaction(verify_history)
         store = PostgresFounderGraphJobStore(cursor, owner_id=owner)
         job_id = store.job_id_for(owner, brief.id)
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
