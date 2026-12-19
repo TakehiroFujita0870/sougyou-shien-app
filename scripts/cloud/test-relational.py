@@ -15,7 +15,7 @@ SCHEMAS = Path(__file__).parent / "relational"
 
 
 @contextmanager
-def isolated_postgres(*, search=False):
+def isolated_postgres(*, search=False, private=False):
     name = f"nebula-relational-{os.getpid()}"
     password = secrets.token_hex(24)
 
@@ -27,9 +27,15 @@ def isolated_postgres(*, search=False):
                  "WSLENV": os.environ.get("WSLENV", "") + ":POSTGRES_PASSWORD/w"},
         )
 
+    # Real restore checks keep the temporary database in RAM and never log
+    # statements, rejected rows or connection arguments to the Docker log.
+    volatile = ("--log-driver", "none", "--tmpfs",
+                "/var/lib/postgresql/data:rw,nosuid,noexec,size=512m") if private else ()
+    quiet = ("-c", "log_min_error_statement=panic", "-c", "log_min_messages=panic",
+             "-c", "log_statement=none", "-c", "log_parameter_max_length_on_error=0") if private else ()
     docker("run", "--rm", "-d", "--name", name, "-e", "POSTGRES_PASSWORD",
-           "-p", "127.0.0.1::5432",
-           "public.ecr.aws/supabase/postgres:17.12.0.002" if search else "postgres:17-alpine")
+           "-p", "127.0.0.1::5432", *volatile,
+           "public.ecr.aws/supabase/postgres:17.12.0.002" if search else "postgres:17-alpine", *quiet)
     try:
         port = int(docker("port", name, "5432/tcp").stdout.splitlines()[0].rsplit(":", 1)[1])
 
@@ -216,6 +222,8 @@ def main():
         compare_source_text(cur)
         competing_update(connect, db)
     migration_contract(search=os.environ.get("NEBULA_RELATIONAL_SEARCH_TEST") == "1")
+    with isolated_postgres(private=True) as connect:
+        runpy.run_path(str(SCHEMAS / "integration/backup_replay.py"))["check"](connect)
     print("PostgreSQL 17 relational checks passed")
 
 
