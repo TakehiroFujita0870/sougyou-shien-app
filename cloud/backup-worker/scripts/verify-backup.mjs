@@ -10,6 +10,7 @@ import { link, open, readFile, stat, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TableProof, V2_FORMAT, V2_TABLES } from "../src/export-format.mjs";
 
 const FORMAT = "nebula-backup-v1";
 const OWNER = "owner-mvp";
@@ -26,6 +27,7 @@ const TABLES = new Set([
   "import_chunks",
   "schema_definitions",
 ]);
+const V2_TABLE_SET = new Set(V2_TABLES);
 const GENERATION_RE = /^[a-z0-9]{1,12}-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function invalid() {
@@ -63,10 +65,10 @@ function parseLine(line) {
   }
 }
 
-function matchesCounts(actual, expected) {
+function matchesCounts(actual, expected, tables = TABLES) {
   if (!expected || typeof expected !== "object" || Array.isArray(expected)) return false;
   for (const [table, count] of Object.entries(expected)) {
-    if (!TABLES.has(table) || !Number.isSafeInteger(count) || count < 0 || count !== (actual[table] ?? 0)) return false;
+    if (!tables.has(table) || !Number.isSafeInteger(count) || count < 0 || count !== (actual[table] ?? 0)) return false;
   }
   return Object.entries(actual).every(([table, count]) => expected[table] === count);
 }
@@ -138,6 +140,7 @@ export async function verifyBackupDirectory({ directory, privateKeyPath, outputP
   let totalBytes = 0;
   let carry = Buffer.alloc(0);
   let stage = 0;
+  let tableProof;
   let frameCount = 0;
   let recordCount = 0;
   let trailer;
@@ -149,17 +152,22 @@ export async function verifyBackupDirectory({ directory, privateKeyPath, outputP
       if (++frameCount > MAX_RECORDS || trailer) invalid();
       const frame = parseLine(line);
       if (stage === 0) {
-        if (frame.type !== "header" || frame.format !== FORMAT || frame.owner_id !== OWNER) invalid();
+        if (frame.type !== "header" || ![FORMAT, V2_FORMAT].includes(frame.format) || frame.owner_id !== OWNER) invalid();
+        if (frame.format === V2_FORMAT) {
+          tableProof = new TableProof();
+          Object.assign(tableCounts, tableProof.counts);
+        }
         stage = 1;
       } else if (frame.type === "record") {
-        if (!TABLES.has(frame.table) || !frame.record || typeof frame.record !== "object" || Array.isArray(frame.record)
+        if (!(tableProof ? tableProof.add(frame.table, line) : TABLES.has(frame.table)) || !frame.record || typeof frame.record !== "object" || Array.isArray(frame.record)
           || ++recordCount > MAX_RECORDS) invalid();
         recordDigest.update(line);
         recordDigest.update("\n");
         tableCounts[frame.table] = (tableCounts[frame.table] ?? 0) + 1;
       } else if (frame.type === "trailer") {
         if (!Number.isSafeInteger(frame.record_count) || frame.record_count !== recordCount
-          || !/^[a-f0-9]{64}$/.test(frame.records_sha256) || !matchesCounts(tableCounts, frame.table_counts)
+          || !/^[a-f0-9]{64}$/.test(frame.records_sha256)
+          || !(tableProof ? tableProof.matches(frame.table_counts, frame.table_sha256) : matchesCounts(tableCounts, frame.table_counts))
           || recordDigest.digest("hex") !== frame.records_sha256) invalid();
         trailer = frame;
       } else {
@@ -203,7 +211,7 @@ export async function verifyBackupDirectory({ directory, privateKeyPath, outputP
 
     if (totalBytes !== manifest.plain_bytes || carry.byteLength !== 0 || stage !== 1 || !trailer
       || recordCount !== manifest.record_count || trailer.records_sha256 !== manifest.records_sha256
-      || !matchesCounts(tableCounts, manifest.table_counts)) invalid();
+      || !matchesCounts(tableCounts, manifest.table_counts, tableProof ? V2_TABLE_SET : TABLES)) invalid();
     await file.sync();
     await file.close();
     file = undefined;
