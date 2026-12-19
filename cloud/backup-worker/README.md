@@ -23,8 +23,9 @@ Bounds: 32 MiB total cleartext, 256 KiB per line, 100,000 frames and 1 MiB chunk
 No record bodies, keys or backend diagnostics are logged. Failure is generic and
 does not replace the prior pointer before the new encrypted generation is ready.
 
-After downloading a selected generation's pointer, manifest and chunks through
-the authenticated Cloudflare CLI, verify/decrypt offline:
+Use a private temporary directory for the selected generation. Download the
+pointer, manifest and chunks with the authenticated Cloudflare CLI. From
+`cloud/backup-worker`, verify and decrypt offline.
 
 ```sh
 node scripts/verify-backup.mjs --directory /private/download \
@@ -38,8 +39,30 @@ ownership and relationship consistency. Neither a successful export nor an
 encrypted object upload alone proves recoverability. Credentials and application
 deployment configuration require separate owner-controlled recovery copies.
 
-For a database recovery check, provision the existing graph store/reader/runtime/
-aggregate/integrity/backup-reader DDL in a fresh local PostgreSQL 17 container.
+Choose the restore command from the verified snapshot header's `format`.
+The encrypted storage prefix and pointer stay at v1 for both formats. Keep
+plaintext and key material out of logs and delete the temporary plaintext
+when verification finishes.
+
+**Relational snapshots (`nebula-backup-v2`).** Run the following command at
+the repository root in Linux or WSL. If Docker Desktop is the available
+engine, set `NEBULA_DOCKER_CLI` to its executable path.
+
+```sh
+uv run --locked --with pg8000==1.31.8 python scripts/cloud/restore-relational.py --stdin < /private/new-snapshot.ndjson
+```
+
+The check creates a temporary local PostgreSQL 17 database in memory, restores
+the owner tables, compares a fresh export with the original records and table
+hashes, and removes the container. It leaves production untouched. Search
+indexes are derived. Rebuild them from current shareable records and check
+search separately before switching traffic. The [cutover and reversal
+procedure](../../docs/plans/nebula-implementation-master-plan.md#本番切替復帰の手順)
+covers switching an existing installation.
+
+**Legacy snapshots (`nebula-backup-v1`).** Provision the existing graph
+store/reader/runtime/aggregate/integrity/backup-reader DDL in a fresh local
+PostgreSQL 17 container.
 Label it `nebula.purpose=backup-restore` and publish its port on `127.0.0.1` only.
 Then run `uv run --locked --with pg8000==1.31.8 python
 scripts/cloud/restore-postgres-backup.py --container <name> --database <fresh-db>

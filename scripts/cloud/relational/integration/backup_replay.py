@@ -7,6 +7,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -111,3 +112,10 @@ def check(connect):
         assert restored.splitlines()[1:] == snapshot.splitlines()[1:]
     finally:
         db.close()
+
+    # A subprocess running Docker must never consume the backup on the parent's
+    # standard input. Exercise the real command too, including WSL interop.
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts/cloud/restore-relational.py"), "--stdin"],
+        input=snapshot, capture_output=True, check=True, timeout=120,
+    )
