@@ -131,6 +131,40 @@ def check_waiting_writer(connect, cur):
         cur.execute("grant insert on input_nodes,input_edges,input_states to nebula_graph_writer")
 
 
+def check_route_snapshot(connect, cur):
+    """A pending REPEATABLE READ must see both the marker and post-flip rows."""
+    cur.execute("create table cutover_probe(n int); grant select on cutover_probe to nebula_graph_reader")
+    with connect() as reader, ThreadPoolExecutor(1) as pool:
+        other = reader.cursor()
+        other.execute("select pg_backend_pid()")
+        pid = other.fetchone()[0]
+        other.execute("set role nebula_graph_reader")
+        other.execute("begin isolation level repeatable read read only")
+        other.execute("set local statement_timeout='5000ms'")
+        cur.execute("begin; lock table nebula_graph.runtime_receipts in access exclusive mode")
+        waiting = pool.submit(other.execute, "lock table nebula_graph.runtime_receipts in access share mode")
+        try:
+            for _ in range(100):
+                cur.execute("select pg_backend_pid()=any(pg_blocking_pids(%s))", (pid,))
+                if cur.fetchone()[0]:
+                    break
+                if waiting.done():
+                    waiting.result()
+                time.sleep(0.02)
+            else:
+                raise AssertionError("read did not wait for route selection")
+            cur.execute("create view relational_live as select 2 as version; insert into cutover_probe values(1)")
+            cur.execute("commit")
+        finally:
+            cur.execute("rollback")
+        waiting.result()
+        other.execute("""select to_regclass('nebula_graph.relational_live') is not null,
+                         (select count(*) from cutover_probe)""")
+        assert tuple(other.fetchone()) == (True, 1)
+        other.execute("commit")
+    cur.execute("drop view relational_live; drop table cutover_probe")
+
+
 def migration_contract(*, search=False):
     pg.paramstyle = "pyformat"
     # A second empty cluster includes the real v1 roles and the v1 intake tables.
@@ -147,6 +181,8 @@ def migration_contract(*, search=False):
             cur.execute("grant nebula_graph_reader,nebula_graph_writer to postgres with inherit false, set true")
             for name in ("search", "search-index-queue", "search-source-generation"):
                 cur.execute((SCHEMAS.parent / f"graph-{name}.sql").read_text(encoding="utf-8"))
+        cur.execute((SCHEMAS.parent / "graph-backup-reader.sql").read_text(encoding="utf-8"))
+        check_route_snapshot(connect, cur)
         for path in sorted(SCHEMAS.glob("[0-9]*.sql")):
             cur.execute(path.read_text(encoding="utf-8"))
         for path in sorted((SCHEMAS / "integration").glob("*.sql")):

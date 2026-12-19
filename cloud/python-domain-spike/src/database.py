@@ -6,6 +6,8 @@ from typing import Any, AsyncIterator
 
 from pg8000 import dbapi
 
+from nebula.founder_graph_postgres_relational import RelationalCursor
+
 
 OWNER_ID = "owner-mvp"
 CONNECT_TIMEOUT_SECONDS = 10
@@ -44,7 +46,18 @@ async def cursor_transaction(env: Any, *, write: bool = False) -> AsyncIterator[
             access = "READ WRITE" if write else "READ ONLY"
             isolation = "READ COMMITTED" if write else "REPEATABLE READ"
             cursor.execute(f"SET TRANSACTION ISOLATION LEVEL {isolation} {access}")
+            # The operator takes ACCESS EXCLUSIVE on the same, stable table.
+            # Lock before the first SELECT fixes the reader's snapshot.
             cursor.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+            cursor.execute("LOCK TABLE nebula_graph.runtime_receipts IN ACCESS SHARE MODE")
+            cursor.execute(
+                "SELECT pg_catalog.current_setting('statement_timeout'),"
+                "pg_catalog.to_regclass('nebula_graph.relational_live') IS NOT NULL"
+            )
+            route = cursor.fetchone()
+            if not route or len(route) != 2 or type(route[1]) is not bool:
+                raise DatabaseUnavailable()
+            use_typed = route[1]
         except Exception:
             try:
                 if connection is not None:
@@ -54,7 +67,7 @@ async def cursor_transaction(env: Any, *, write: bool = False) -> AsyncIterator[
             raise DatabaseUnavailable() from None
 
         try:
-            yield cursor
+            yield RelationalCursor(cursor) if use_typed else cursor
         except BaseException:
             try:
                 connection.rollback()

@@ -48,6 +48,15 @@ default. Private graph content is never returned by the administrative surface.
 The synthetic PostgreSQL harness covers inventory beyond the UI limit,
 archive/restore and persistent replay without changing original records.
 
+Each transaction selects its storage from the database marker
+`nebula_graph.relational_live`. The marker and writer privileges move in one
+transaction. Both roles take ACCESS SHARE on the stable runtime_receipts
+table before their first SELECT. The switch takes ACCESS EXCLUSIVE there
+before the owner write lock. Marker lookup failures abort that request.
+In relational mode the private exporter reads the versioned tables, receipts,
+migration map and recovery journal from the same snapshot. It retains the
+original limits and includes a checksum per table, including empty tables.
+
 The private `POST /backup/export` route is available only over a service binding
 with the fixed owner header. It exports the owner's original records, runtime
 changes, receipts, aggregate snapshots and import/schema metadata from a single
