@@ -50,6 +50,7 @@ begin
   manifest:=p->>'candidate_manifest_json'; payload:=p->>'candidate_payloads_json';
   if at_time is null or at_time<j.updated_at or next_attempt is null or
     not coalesce(
+      (j.state='pending' and next_state='pending' and next_attempt=j.attempt_count) or
       (j.state in ('pending','leased') and next_state='leased' and next_attempt=j.attempt_count+1
         and j.available_at<=at_time and (j.state='pending' or j.lease_expires_at<=at_time)
         and lease_time>at_time) or
@@ -67,10 +68,19 @@ begin
       ((v.kind='idea' and v.id<>j.based_on_idea_id) or
        (v.kind='idea_brief_version' and v.id<>j.brief_id))
   ) then raise check_violation using message='job still references current versions'; end if;
+  if j.state=next_state and next_attempt=j.attempt_count then
+    if j.candidate_manifest_json is not null or j.candidate_payloads_json is not null
+      or payload is null or manifest is null or (payload::jsonb->>'brief_id') is distinct from j.brief_id
+      or (payload::jsonb->>'idea_id') is distinct from j.based_on_idea_id
+      or jsonb_typeof(payload::jsonb->'candidates') is distinct from 'array'
+      or manifest::jsonb is distinct from jsonb_path_query_array(payload::jsonb,'$.candidates[*].candidate_id')
+      or jsonb_array_length(manifest::jsonb)<>jsonb_array_length(payload::jsonb->'candidates')
+    then raise check_violation using message='invalid job candidate staging'; end if;
+  end if;
   allowed:=case
     when next_state='leased' and next_attempt=j.attempt_count+1 then
       array['state','attempt_count','lease_owner','lease_token','lease_expires_at','updated_at']
-    when next_state='leased' then
+    when j.state=next_state then
       array['candidate_manifest_json','candidate_payloads_json','updated_at']
     when next_state='superseded' then
       array['state','lease_owner','lease_token','lease_expires_at','last_transition','last_lease_token','last_error_code','updated_at']
@@ -90,7 +100,7 @@ begin
         (previous->'last_transition',previous->'last_lease_token',previous->'last_error_code')) or
       (j.state='leased' and at_time<j.lease_expires_at and p->>'last_transition'='supersede'
         and p->>'last_lease_token'=j.lease_token and p->>'last_error_code'='stale_version'),false)
-    or next_state in ('pending','failed') and (
+    or j.state='leased' and next_state in ('pending','failed') and (
       (next_state='failed')<>(j.attempt_count=j.max_attempts) or not coalesce(
         (at_time<j.lease_expires_at and p->>'last_transition'='fail'
           and p->>'last_lease_token'=j.lease_token and nullif(p->>'last_error_code','') is not null

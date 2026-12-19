@@ -1,7 +1,10 @@
 """Exercise real owner-scoped write services against an isolated database."""
+from pathlib import Path
+import runpy
 from datetime import datetime, timedelta, timezone
 
 from nebula.founder_graph import Asset, EgressPolicy, Idea, Source, SourceRevision
+from nebula.founder_graph_job_store import JobConflictError
 from nebula.idea_brief import IdeaBriefVersion
 from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService
 from nebula.founder_graph_postgres_brief_write import PostgresIdeaBriefWriteService
@@ -74,6 +77,18 @@ def check(connect):
         store = PostgresFounderGraphJobStore(cursor, owner_id=owner)
         job_id = store.job_id_for(owner, brief.id)
         now = datetime.now(timezone.utc) + timedelta(seconds=1)
+        candidate = runpy.run_path(str(Path(__file__).parents[2] / "test-postgres-job-store.py"))["candidate_manifest"]
+        pending = candidate(brief.id, changed.target_id)
+        pending.candidates = ()
+        staged = transaction(lambda: store.stage_candidate_manifest(job_id, pending, now=now))
+        assert staged.candidate_ids == () and staged.candidate_payload_persisted
+        assert transaction(lambda: store.stage_candidate_manifest(job_id, pending, now=now)) == staged
+        try:
+            transaction(lambda: store.stage_candidate_manifest(job_id, candidate(brief.id, changed.target_id), now=now))
+        except JobConflictError:
+            pass
+        else:
+            raise AssertionError("a second candidate list replaced the first")
         lease = transaction(lambda: store.claim_specific(job_id, worker_id="synthetic-worker", now=now))
         assert lease is not None and lease.lease_token
         finished = transaction(lambda: store.complete(job_id, lease.lease_token, now=now + timedelta(seconds=1)))
