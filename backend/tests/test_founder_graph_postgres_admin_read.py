@@ -12,6 +12,7 @@ from nebula.founder_graph import (
     Claim,
     Evidence,
     EgressPolicy,
+    Facet,
     Idea,
     NodeType,
     RelationAssertion,
@@ -32,7 +33,7 @@ from nebula.founder_graph_read import GraphReadError, GraphReadNotFoundError
 from nebula.graph_admin_audit import safe_graph
 from nebula.graph_admin_mcp import GraphAdminSurface
 from nebula.founder_graph_mcp import McpReadError
-from nebula.idea_brief import IdeaBriefVersion
+from nebula.idea_brief import IdeaBriefSection, IdeaBriefVersion
 
 
 OWNER = "admin-read-owner"
@@ -679,6 +680,52 @@ def test_relation_assertion_uses_canonical_current_shareable_validation_and_lega
     }
     assert [item["relation"] for item in legacy] == ["REUSES"]
     assert not any(item["relation"] == "FOREIGN_SEMANTIC" for item in legacy)
+
+
+@pytest.mark.parametrize("restriction", [None, "local", "foreign", "stale", "revoked", "unknown", "damaged", "archived"])
+def test_brief_classification_survives_only_with_current_shared_support(restriction):
+    idea = Idea(owner_id=OWNER, title="Synthetic idea", egress_policy=EgressPolicy.SHAREABLE)
+    facet = Facet(
+        owner_id=OTHER if restriction == "foreign" else OWNER, namespace="market", value="Synthetic term",
+        egress_policy=EgressPolicy.LOCAL_ONLY if restriction == "local" else EgressPolicy.SHAREABLE,
+        status=Status.ARCHIVED if restriction == "archived" else Status.ACTIVE,
+    )
+    brief = IdeaBriefVersion(
+        owner_id=OWNER, idea_lineage_root_id=idea.id, based_on_idea_id=idea.id,
+        sections=(IdeaBriefSection(index=2, content="Synthetic hypothesis"),),
+        egress_policy="local_only" if restriction == "revoked" else "shareable",
+    )
+    assertion = RelationAssertion(
+        owner_id=OWNER, source_id=idea.id, target_id=facet.id,
+        source_kind=NodeType.IDEA, target_kind=NodeType.FACET,
+        predicate=RelationType.CLASSIFIED_AS, assertion_family_id="classification-family",
+        basis="brief_hypothesis", based_on_brief_id=brief.id, based_on_brief_section_index=2,
+        based_on_brief_revision=2 if restriction == "stale" else None,
+        egress_policy=EgressPolicy.SHAREABLE,
+    )
+    nodes = [_stored_node(idea), _stored_node(assertion), _stored_brief(brief)]
+    if restriction != "unknown":
+        nodes.append(_stored_node(facet))
+    if restriction == "damaged":
+        props = nodes[-1]["record"]["properties"]
+        payload = json.loads(props["payload_json"])
+        payload.pop("status")
+        props.pop("status")
+        props["payload_json"] = json.dumps(payload)
+    edges = [_edge(*edge) for edge in relation_assertion_structural_edges(assertion)]
+    reader = PostgresGraphAdminReadPort(SyntheticAdminDb(nodes, edges).fetch, owner_id=OWNER)
+    graph = safe_graph(AdminComposition(reader), reader)[0]["collections"]
+    links = [edge for edge in graph["edges"] if edge["relation"] == "CLASSIFIED_AS"]
+    if restriction is None:
+        assert links == [dict(source_id=idea.id, target_id=facet.id, relation="CLASSIFIED_AS", category="semantic")]
+        assert not graph["invalid_relations"]
+        assert reader.fetch_relation_assertion(assertion.id, owner_id=OWNER).target_id == facet.id
+    else:
+        assert not links
+        with pytest.raises(GraphReadNotFoundError):
+            reader.fetch_relation_assertion(assertion.id, owner_id=OWNER)
+        if restriction in {"foreign", "local", "unknown", "archived"}:
+            assert facet.id not in json.dumps(graph)
 
 
 def test_relation_assertion_reads_reuse_one_canonical_snapshot_index():

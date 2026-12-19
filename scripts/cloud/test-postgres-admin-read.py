@@ -150,13 +150,18 @@ def check_audit_cache(port):
     assert first["summary"] == second["summary"] and len(second["results"]) == 3
     assert not {r["id"] for r in first["results"]} & {r["id"] for r in second["results"]}
     assert page(collection="edges", limit=1)["collection"] == "edges" and len(calls) == 1
+    # A cache from before typed classification endpoints must be rebuilt even
+    # if the owner has not saved another record since the upgrade.
+    psql("update nebula_graph.audit_projection set projection_version=1")
+    page(limit=1)
+    assert len(calls) == 2
     # A time boundary or any change to the graph must force canonical authorization again.
     psql("update nebula_graph.audit_projection set valid_until=now()")
     page(limit=1)
-    assert len(calls) == 2
+    assert len(calls) == 3
     psql("update nebula_graph.runtime_nodes set record=record where false")
     page(limit=1)
-    assert len(calls) == 3
+    assert len(calls) == 4
     assert psql("select has_table_privilege('anon','nebula_graph.audit_projection','select')") == "f"
 
 
