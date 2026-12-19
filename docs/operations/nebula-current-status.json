@@ -1,12 +1,18 @@
 {
-  "updated_at": "2026-12-19T03:35:59Z",
+  "updated_at": "2026-12-19T03:42:41Z",
   "baseline_main": "7085a2efee85",
   "items": [
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "not_started", "verification": "not_verified", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "全体計画 R-0 の棚卸しと設計まで。次は R-1・2 で一案から判断基準と出典をたどる読取と旧形式の例外を検証する。稼働中の保存先を維持している。",
+      "note": "全体計画 R-0 の棚卸しと設計まで。次は R-1・2・2a で一案から判断基準と出典をたどる読取、分類の共有区分と旧形式の例外を検証する。稼働中の保存先を維持している。",
       "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"}]
+    },
+    {
+      "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
+      "implementation": "implemented", "verification": "failed", "delivery": "main", "runtime": "active", "next_action": "repair",
+      "note": "R-2a で復元時の共有区分の扱いを検証し、本人・現行版・根拠・共有の検査を維持して修正する。既存の分類関係の有効性は個別に確認する。",
+      "evidence": [{"recorded_at": "2026-12-19T03:42:41Z", "scope": "cloud-facet-relation-synthetic", "result": "failed", "reference": "7085a2efee85 の合成試験で共有可の分類が復元経路で関係を失った。区分だけを正規の型に合わせた比較で表示され、非共有は表示されなかった。"}]
     },
     {
       "id": "cloud_immediate_index", "title": "新規保存直後の検索反映", "scope": "committed-mcp-write-targeted-search-index",
