@@ -104,6 +104,11 @@ def migration_contract():
         for path in sorted((SCHEMAS / "integration").glob("*.sql")):
             cur.execute(path.read_text(encoding="utf-8"))
 
+        cur.execute("""insert into runtime_receipts(owner_id,idempotency_key,operation,fingerprint,receipt)
+                     values ('owner-mvp','pre-existing','synthetic',repeat('a',64),'{}')""")
+        cur.execute("begin isolation level repeatable read")
+        cur.execute("select migrate_v1()")
+        cur.execute("commit")
         for name in ("01-reader", "02-writer"):
             cur.execute((SCHEMAS / "activation" / f"{name}.sql").read_text(encoding="utf-8"))
         for name in ("idea", "source"):
@@ -118,6 +123,7 @@ def migration_contract():
             has_table_privilege('nebula_graph_writer','write_journal','select'),
             has_table_privilege('anon','input_edges','insert')""")
         assert not any(cur.fetchone())
+        cur.execute((SCHEMAS / "activation/tests/reverse.sql").read_text(encoding="utf-8"))
 
 
 def compare_source_text(cur):
