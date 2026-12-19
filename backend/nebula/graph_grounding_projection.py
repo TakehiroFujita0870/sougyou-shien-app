@@ -37,10 +37,11 @@ def verified_grounding(payloads, safe_ids, structural, owner, restricted=frozens
             or (refs and eid not in refs)):
             continue
         relation = {"supports": "SUPPORTED_BY", "contradicts": "CONTRADICTED_BY", "neutral": "REFERENCES_EVIDENCE"}[e["polarity"]]
-        if (cid, relation, eid) in restricted:
+        polarities = ("SUPPORTED_BY", "CONTRADICTED_BY", "REFERENCES_EVIDENCE")
+        if any((cid, kind, eid) in restricted for kind in polarities):
             continue
         # A conflicting persisted polarity cannot authorize a projected relation.
-        witnesses = [r for r in ("SUPPORTED_BY", "CONTRADICTED_BY") for _ in range(links[cid, r, eid])]
+        witnesses = [r for r in polarities for _ in range(links[cid, r, eid])]
         if len(witnesses) > 1 or any(r != relation for r in witnesses):
             continue
         rid, kid = e.get("source_revision_id"), e.get("content_chunk_id")
@@ -63,7 +64,7 @@ def verified_grounding(payloads, safe_ids, structural, owner, restricted=frozens
                 continue
         physical = outgoing[eid, "EVIDENCE_FROM"]
         allowed = {x for x in (rid, kid) if isinstance(x, str) and x}
-        if len(physical) != len(set(physical)) or any(x not in allowed for x in physical):
+        if len(physical) > 1 or any(x not in allowed for x in physical):
             continue
         if kid and incoming[kid, "HAS_CHUNK"] and incoming[kid, "HAS_CHUNK"] != [rid]:
             continue

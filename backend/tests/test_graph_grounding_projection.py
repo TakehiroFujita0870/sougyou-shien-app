@@ -63,6 +63,7 @@ def test_invalid_or_conflicting_references_are_omitted(identity, field, value):
 def test_missing_source_does_not_invent_revision_and_conflicting_physical_links_are_rejected():
     nodes, links = fixture()
     assert project(nodes, links + [("ev", "EVIDENCE_FROM", "other")]) == set()
+    assert project(nodes, links + [("ev", "EVIDENCE_FROM", "rev")]) == set()
     assert project(nodes, links + [("claim", "CONTRADICTED_BY", "ev")]) == set()
     assert project(nodes, links + [("source", "CURRENT_SOURCE_REVISION", "other")]) == set()
     assert project(nodes, links + [links[0]]) == set()
@@ -115,6 +116,7 @@ def test_audit_deduplicates_existing_links_and_compares_same_node_set():
 
 @pytest.mark.parametrize("restricted", [
     ("claim", "SUPPORTED_BY", "ev"), ("ev", "EVIDENCE_FROM", "rev"),
+    ("claim", "CONTRADICTED_BY", "ev"), ("claim", "REFERENCES_EVIDENCE", "ev"),
     ("rev", "HAS_CHUNK", "chunk"), ("source", "CURRENT_SOURCE_REVISION", "rev"),
 ])
 def test_projection_does_not_reintroduce_a_private_correspondence(restricted):
