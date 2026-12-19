@@ -216,7 +216,9 @@ export function createLocalDashboardClient({
     const nodes = result.nodes.map((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.kind !== 'string' || typeof item.label !== 'string') throw new LocalDashboardClientError('error');
       const url = item.kind === 'source' ? safePublicCitationUrl(item.url) : null;
-      return { id: item.id, kind: item.kind, label: item.label, ...(url ? { url } : {}) };
+      const category = item.kind === 'asset' && ['strength', 'barrier', 'criterion'].includes(item.category)
+        ? item.category : null;
+      return { id: item.id, kind: item.kind, label: item.label, ...(url ? { url } : {}), ...(category ? { category } : {}) };
     });
     const ids = new Set(nodes.map((node) => node.id));
     const edges = result.edges.map((item) => {
@@ -245,7 +247,8 @@ export function createLocalDashboardClient({
         evidence_ids: [...new Set(item.evidence_ids)], based_on_brief_id: item.based_on_brief_id,
         based_on_brief_section_index: item.based_on_brief_section_index };
     });
-    return { status: result.status, nodes, edges, semantic_edges: semanticEdges, truncated: result.truncated };
+    return { status: result.status, nodes, edges, semantic_edges: semanticEdges, truncated: result.truncated,
+      ...(result.citations_unavailable === true ? { citations_unavailable: true } : {}) };
   }
 
   async function getSemanticEdgeProvenance(assertionId, { signal } = {}) {

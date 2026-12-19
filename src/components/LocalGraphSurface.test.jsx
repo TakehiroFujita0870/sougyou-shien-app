@@ -128,6 +128,20 @@ function clickRelation(container, edge) {
 }
 
 describe('LocalGraphSurface Facet exploration', () => {
+  it('replaces a failed request with one pending retry and handles zero displayable stars', async () => {
+    let finish;
+    const client = { getGraph: vi.fn().mockRejectedValueOnce(new Error('unavailable'))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })) };
+    const view = await mountGraphSurface(client);
+    await act(async () => view.querySelector('[role="alert"] button').click());
+    expect(view.querySelector('[role="alert"]')).toBeNull();
+    expect(view.textContent).toContain('読み込んでいます');
+    expect(client.getGraph).toHaveBeenCalledTimes(2);
+    await act(async () => finish({ status: 'ready', nodes: [{ id: 'internal', kind: 'claim' }], edges: [] }));
+    expect(view.textContent).toContain('まだ表示できる記録はありません');
+    expect(view.querySelector('.local-graph__canvas')).toBeNull();
+  });
+
   it('does not construct a graph when navigation cancels its pending imports', async () => {
     const client = {
       getGraph: vi.fn().mockResolvedValue({
@@ -149,6 +163,19 @@ describe('LocalGraphSurface Facet exploration', () => {
     await flushEffects();
 
     expect(graphHarness.instances).toHaveLength(0);
+  });
+
+  it('keeps stars visible while clearly flagging a partial citation lookup and allows recovery', async () => {
+    const graph = { status: 'ready', nodes: [{ id: 'idea', kind: 'idea', label: '案' }], edges: [] };
+    const client = { getGraph: vi.fn().mockResolvedValueOnce({ ...graph, citations_unavailable: true })
+      .mockResolvedValueOnce(graph) };
+    const view = await mountGraphSurface(client);
+    expect(view.querySelector('.local-graph__canvas')).toBeTruthy();
+    expect(view.textContent).toContain('出典とのつながりを読み込めませんでした');
+    await act(async () => view.querySelector('[role="status"] button').click());
+    await flushEffects();
+    expect(view.querySelector('.local-graph__canvas')).toBeTruthy();
+    expect(view.textContent).not.toContain('読み込めませんでした');
   });
 
   it('renders 500 nodes without permanent widgets, supports star selection, and tears down on navigation', async () => {

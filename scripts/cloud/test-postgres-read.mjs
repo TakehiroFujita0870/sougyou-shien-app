@@ -74,6 +74,44 @@ try {
     if (/%\([a-z_]+\)s/.test(compiled)) throw new Error('unknown bound parameter in ' + name);
     sql('SET ROLE nebula_graph_reader;\nSELECT count(*) FROM (\n' + compiled + '\n) AS read_query_compile_check;');
   }
+  // Exercise the actual reader policies, version views and a multi-report batch.
+  // Duplicate links must remain countable, even if they lead to identical JSON.
+  currentQuery = 'batched-citation-lineage';
+  sql(`INSERT INTO nebula_graph.import_chunks(id,kind,content_hash,bytes,records,applied)
+      VALUES('nodes-900009','nodes',repeat('9',64),1,384,true),
+            ('relationships-900009','relationships',repeat('a',64),1,259,true);
+    INSERT INTO nebula_graph.nodes(element_id,import_chunk_id,raw_line)
+    SELECT id,'nodes-900009',jsonb_build_object('element_id',id,'record_type','node',
+      'labels',jsonb_build_array(label),'properties',jsonb_build_object('id',id,
+      'owner_id',CASE WHEN i=7 THEN 'other-owner' ELSE 'owner-mvp' END,
+      'claim_id','claim-'||i,'source_id','src-'||i,'status','active','payload_json','{}'))::text
+    FROM generate_series(1,64) i CROSS JOIN (VALUES ('ev-','Evidence'),('claim-','Claim'),
+        ('ch-','ContentChunk'),('rev-','SourceRevision'),('old-','SourceRevision'),('src-','Source')) kinds(prefix,label)
+    CROSS JOIN LATERAL (SELECT prefix||i AS id) n;
+    INSERT INTO nebula_graph.relationships(element_id,import_chunk_id,source_element_id,target_element_id,raw_line)
+    SELECT id,'relationships-900009',src,dst,jsonb_build_object('element_id',id,'record_type','relationship',
+      'type',kind,'start_node_element_id',src,'end_node_element_id',dst,'properties','{}'::jsonb)::text
+    FROM generate_series(1,64) i CROSS JOIN (VALUES
+      (1,'ev-','ch-','EVIDENCE_FROM'),(2,'rev-','ch-','HAS_CHUNK'),
+      (3,'src-','rev-','HAS_SOURCE_REVISION'),(4,'src-','rev-','CURRENT_SOURCE_REVISION'),
+      (5,'ev-','ch-','EVIDENCE_FROM'),(6,'src-','old-','CURRENT_SOURCE_REVISION'),
+      (7,'rev-','ch-','HAS_CHUNK'),(8,'src-','rev-','HAS_SOURCE_REVISION')) edges(k,a,b,kind)
+    CROSS JOIN LATERAL (SELECT 'link-'||i||'-'||k id,a||i src,b||i dst) rel
+    WHERE (k<=4 AND NOT (i=4 AND k=3)) OR (i,k) IN ((2,5),(3,6),(5,7),(6,8));`);
+  const citationQuery = queries.get('_CITATIONS').replaceAll('%(owner_id)s', values.owner_id)
+    .replaceAll('%(evidence_ids)s', "ARRAY(SELECT 'ev-'||i FROM generate_series(1,64) i)");
+  const citations = readRows(`SET ROLE nebula_graph_reader; SET statement_timeout='5s';
+    SELECT evidence_id,evidence_edge_count,revision_edge_count,source_history_edge_count,
+      source_current_edge_count,source_current_edge_total,jsonb_array_length(lineages),claim_id
+    FROM (${citationQuery}) q ORDER BY evidence_id;`);
+  const exceptions = { 2: '2|2|2|2|1|1', 3: '1|1|1|1|2|1', 4: '1|1|0|1|1|0',
+    5: '1|2|2|2|1|1', 6: '1|1|2|1|1|1' };
+  if (citations.length !== 63) throw new Error('unexpected owner citation count');
+  for (let i = 1; i <= 64; i++) {
+    if (i !== 7 && !citations.includes(`ev-${i}|${exceptions[i] ?? '1|1|1|1|1|1'}|claim-${i}`)) {
+      throw new Error('citation link count, lineage or claim mismatch');
+    }
+  }
   // PersonAsset.kind is in payload_json, never in the scalar properties.
   currentQuery = 'nonempty-person-family';
   sql(`INSERT INTO nebula_graph.import_chunks(id,kind,content_hash,bytes,records,applied)

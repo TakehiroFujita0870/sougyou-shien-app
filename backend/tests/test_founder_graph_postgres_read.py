@@ -251,9 +251,16 @@ def test_graph_citations_preserve_requested_idea_order():
             "supersedes_id": None, "payload_json": brief_props["payload_json"],
         })
 
+    home = read_local_home(PostgresHomeStore(reader), owner_id=OWNER)
+    assert len(home["ideas"]) == 2
+    assert all(idea["brief_citations"][0][0]["url"] == "https://example.test/source" for idea in home["ideas"])
+    assert [params["evidence_ids"] for _, params in reader.calls if "evidence_ids" in params] == [["e1"]]
+
+    reader.calls.clear()
     citations = PostgresGraphViewStore(reader).read_idea_citations(OWNER, ["idea-2", "idea-1"])
 
     assert [row["idea_id"] for row in citations] == ["idea-2", "idea-1"]
+    assert [params["evidence_ids"] for _, params in reader.calls if "evidence_ids" in params] == [["e1"]]
 
 
 def test_home_projection_rejects_brief_query_overflow_at_501():

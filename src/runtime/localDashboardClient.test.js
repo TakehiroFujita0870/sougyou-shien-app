@@ -315,6 +315,24 @@ describe('Local dashboard client', () => {
       body: JSON.stringify({ name: '題名', description: '内容', expected_revision: 1, idempotency_key: 'edit-one' }),
     }));
   });
+  it('retains the display category only for known asset types without forwarding private fields', async () => {
+    const nodes = [
+      { id: 'a', kind: 'asset', label: '基準', category: 'criterion', private_note: 'private' },
+      { id: 'b', kind: 'asset', label: '別の記録', category: 'unknown' },
+      { id: 'i', kind: 'idea', label: '案', category: 'criterion' },
+    ];
+    const fetchImpl = vi.fn().mockResolvedValueOnce(jsonResponse({
+      status: 'ready', nodes, edges: [], truncated: false, citations_unavailable: true,
+    }));
+    const result = await createLocalDashboardClient({ fetchImpl, location: localLocation }).getGraph();
+    expect(result.citations_unavailable).toBe(true);
+    expect(result.nodes).toEqual([
+      { id: 'a', kind: 'asset', label: '基準', category: 'criterion' },
+      { id: 'b', kind: 'asset', label: '別の記録' },
+      { id: 'i', kind: 'idea', label: '案' },
+    ]);
+  });
+
   it('keeps only safe public URLs on source nodes in the graph projection', async () => {
     const fetchImpl = vi.fn().mockResolvedValueOnce(jsonResponse({
       status: 'ready',
