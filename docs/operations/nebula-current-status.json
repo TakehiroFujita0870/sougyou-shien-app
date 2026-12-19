@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-19T05:37:34Z",
-  "baseline_main": "7abcaf889dc4",
+  "updated_at": "2026-12-19T05:47:19Z",
+  "baseline_main": "85c7481161e6",
   "items": [
     {
       "id": "constellation_preview", "title": "点と線で描く星図の合成試作", "scope": "constellation-desktop-synthetic",
@@ -11,17 +11,19 @@
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "R-3a の隔離試験を通過。次は R-3b の出典、引用、関係、調査と処理の履歴。本番切替は未着手。",
+      "note": "R-3b の出典・主張・根拠まで隔離確認。次は根拠付き関係と調査・処理履歴。稼働中の保存先は維持。",
       "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"},
         {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-relational-read-proof", "result": "passed", "reference": "R-1・2。合成の現行案、旧版、複数の判断基準と支持・反証を一案一行で照合。本番の旧章・前版・根拠の明示参照は読取集計のみ。旧引用の位置は補完しない。"},
-        {"recorded_at": "2026-12-19T05:37:34Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-3a。scripts/cloud/test-relational.py で PostgreSQL 17 の台帳・案・資産・旧章、競合、復元、別所有者の参照と非公開メモの拒否を隔離検証。"}]
+        {"recorded_at": "2026-12-19T05:37:34Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-3a。scripts/cloud/test-relational.py で PostgreSQL 17 の台帳・案・資産・旧章、競合、復元、別所有者の参照と非公開メモの拒否を隔離検証。"},
+        {"recorded_at": "2026-12-19T05:47:19Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "出典の版と日本語の引用範囲・原文の照合値、主張なしの旧根拠、章ごとの参照、版違いと後付けの拒否を隔離環境で確認。"}]
     },
     {
       "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
-      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "not_deployed", "next_action": "verify",
-      "note": "R-2a は配信前。稼働版の分類候補を一律に有効とせず、配信後に有効な端点と根拠を持つ関係だけを新しい監査結果で照合する。",
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "verify",
+      "note": "R-2a を本人限定の既存環境へ配信。全ページの比較で追加分は同じ資料に保存済みの分類に関する関係と、その両端の対応だけ。検索漏れの対象だけを既存の処理待ちに追加。",
       "evidence": [{"recorded_at": "2026-12-19T03:42:41Z", "scope": "cloud-facet-relation-synthetic", "result": "failed", "reference": "7085a2efee85 の合成試験で共有可の分類が復元経路で関係を失った。区分だけを正規の型に合わせた比較で表示され、非共有は表示されなかった。"},
-        {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-facet-relation-synthetic", "result": "passed", "reference": "同一章の共有分類が監査と検索で復元され、非共有・別所有者・古い版・不明な端点を除外。隔離 PostgreSQL 17 で旧監査キャッシュを再作成。"}]
+        {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-facet-relation-synthetic", "result": "passed", "reference": "同一章の共有分類が監査と検索で復元され、非共有・別所有者・古い版・不明な端点を除外。隔離 PostgreSQL 17 で旧監査キャッシュを再作成。"},
+        {"recorded_at": "2026-12-19T05:47:19Z", "scope": "cloud-classification-readback", "result": "passed", "reference": "配信前後の共有範囲を突合。既存の点・線の欠落なし。分類を含めた有効な線が戻り、撤回済み・旧版は除外。"}]
     },
     {
       "id": "cloud_immediate_index", "title": "新規保存直後の検索反映", "scope": "committed-mcp-write-targeted-search-index",
