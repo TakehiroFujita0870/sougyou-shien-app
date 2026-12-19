@@ -7,6 +7,8 @@ create function restore_v1_delta() returns bigint language plpgsql security invo
 set search_path=pg_catalog,nebula_graph,pg_temp set timezone='UTC' as $$
 declare item write_journal%rowtype; prior jsonb; applied bigint:=0;
 begin
+  if current_setting('transaction_isolation')<>'read committed' then
+    raise check_violation using message='recovery requires current committed changes'; end if;
   if has_table_privilege('nebula_graph_writer','nebula_graph.input_nodes','insert')
     or has_table_privilege('nebula_graph_writer','nebula_graph.input_edges','insert')
     or has_table_privilege('nebula_graph_writer','nebula_graph.input_states','insert')
