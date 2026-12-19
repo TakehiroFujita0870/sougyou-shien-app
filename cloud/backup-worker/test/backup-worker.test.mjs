@@ -40,6 +40,62 @@ function exportBody(records, { digestOverride } = {}) {
   return Buffer.from(`${lines.join("\n")}\n`, "utf8");
 }
 
+test("v2 exports and v1 generations can be verified together", async () => {
+  const { V2_TABLES } = await import("../src/export-format.mjs");
+  const records = [
+    { table: "claims", record: { id: "synthetic-1" } },
+    { table: "ideas", record: { id: "synthetic-2" } },
+    { table: "claims", record: { id: "synthetic-3" } },
+  ];
+  const rows = records.map((row) => JSON.stringify({ type: "record", ...row }));
+  const hash = (s) => createHash("sha256").update(s).digest("hex");
+  const counts = Object.fromEntries(V2_TABLES.map((table) => [table, records.filter((r) => r.table === table).length]));
+  const hashes = Object.fromEntries(V2_TABLES.map((table) => [table,
+    hash(rows.filter((_, i) => records[i].table === table).map((line) => `${line}\n`).join(""))]));
+  const trailer = { type: "trailer", record_count: rows.length, table_counts: counts,
+    table_sha256: hashes, records_sha256: hash(rows.map((line) => `${line}\n`).join("")) };
+  const body = (t) => Buffer.from([JSON.stringify({ type: "header", format: "nebula-backup-v2", owner_id: OWNER_ID }),
+    ...rows, JSON.stringify(t), ""].join("\n"));
+  const kv = new MemoryKV();
+  const { env, recipient } = makeEnv(kv, exportBody([{ table: "nodes", record: { id: "old" } }]));
+  const now = Date.parse("2026-12-12T03:00:00.000Z");
+  await runBackup(env, { cryptoImpl: webcrypto, now: () => now });
+  const v2Env = { ...env, DOMAIN_API: { async fetch() {
+    return new Response(chunkedBody(body(trailer)), { headers: { "content-type": "application/x-ndjson" } });
+  } } };
+  await runBackup(v2Env, { cryptoImpl: webcrypto, now: () => now + 86400000 });
+  const { state } = verifyStoredGeneration(kv, recipient.privateKey);
+  assert.equal(state.generations.length, 2);
+  const root = await mkdtemp(join(tmpdir(), "nebula-v2-test-"));
+  try {
+    const privateKeyPath = join(root, "private.json");
+    await writeFile(privateKeyPath, JSON.stringify(recipient.privateKey.export({ format: "jwk" })), { mode: 0o600 });
+    for (const [index, entry] of state.generations.entries()) {
+      const directory = join(root, `bundle-${index}`);
+      await mkdir(directory, { mode: 0o700 });
+      await writeFile(join(directory, "pointer.json"), JSON.stringify(state));
+      const prefix = `${GENERATION_PREFIX}${entry.generation}/`;
+      await writeFile(join(directory, "manifest.bin"), bytesFromKv(kv, `${prefix}manifest`));
+      for (let i = 0; i < entry.chunk_count; i++) {
+        const name = `chunk-${String(i).padStart(2, "0")}`;
+        await writeFile(join(directory, `${name}.bin`), bytesFromKv(kv, `${prefix}chunk/${String(i).padStart(2, "0")}`));
+      }
+      const outputPath = join(root, `restored-${index}.ndjson`);
+      await verifyBackupDirectory({ directory, privateKeyPath, outputPath, generation: entry.generation });
+      assert.deepEqual(await readFile(outputPath), index === 0 ? body(trailer) : exportBody([{ table: "nodes", record: { id: "old" } }]));
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+  for (const bad of [ { ...trailer, table_sha256: { ...hashes, claims: "0".repeat(64) } },
+    { ...trailer, table_counts: { ...counts, ideas: 0 } },
+    { ...trailer, table_sha256: {} } ]) {
+    await assert.rejects(runBackup({ ...v2Env, DOMAIN_API: { async fetch() {
+      return new Response(chunkedBody(body(bad)), { headers: { "content-type": "application/x-ndjson" } });
+    } } }, { cryptoImpl: webcrypto, now: () => now + 2 * 86400000 }), (e) => e.code === "invalid_export");
+  }
+});
+
 function chunkedBody(bytes, chunkSize = 113) {
   return new ReadableStream({
     start(controller) {

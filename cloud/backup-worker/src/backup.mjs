@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
+import { TableProof, V2_FORMAT } from "./export-format.mjs";
 
 export const OWNER_ID = "owner-mvp";
 export const BACKUP_FORMAT = "nebula-backup-v1";
@@ -226,6 +227,7 @@ export async function runBackup(env, { cryptoImpl = globalThis.crypto, now = Dat
     let totalBytes = 0;
     let carry = Buffer.alloc(0);
     let stage = 0;
+    let tableProof;
     let trailer;
     const chunks = [];
 
@@ -277,10 +279,14 @@ export async function runBackup(env, { cryptoImpl = globalThis.crypto, now = Dat
       if (++frameCount > MAX_RECORDS) fail("invalid_export", 502);
       const frame = safeFrame(line);
       if (stage === 0) {
-        if (frame.type !== "header" || frame.format !== BACKUP_FORMAT || frame.owner_id !== OWNER_ID) fail("invalid_export", 502);
+        if (frame.type !== "header" || ![BACKUP_FORMAT, V2_FORMAT].includes(frame.format) || frame.owner_id !== OWNER_ID) fail("invalid_export", 502);
+        if (frame.format === V2_FORMAT) {
+          tableProof = new TableProof();
+          Object.assign(tableCounts, tableProof.counts);
+        }
         stage = 1;
       } else if (frame.type === "record") {
-        if (!TABLE_SET.has(frame.table) || !frame.record || typeof frame.record !== "object" || Array.isArray(frame.record)
+        if (!(tableProof ? tableProof.add(frame.table, line) : TABLE_SET.has(frame.table)) || !frame.record || typeof frame.record !== "object" || Array.isArray(frame.record)
           || ++recordCount > MAX_RECORDS) fail("invalid_export", 502);
         recordDigest.update(line);
         recordDigest.update("\n");
@@ -288,7 +294,8 @@ export async function runBackup(env, { cryptoImpl = globalThis.crypto, now = Dat
       } else if (frame.type === "trailer") {
         if (!Number.isSafeInteger(frame.record_count) || frame.record_count !== recordCount
           || typeof frame.records_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(frame.records_sha256)
-          || !equalCounts(tableCounts, frame.table_counts) || recordDigest.digest("hex") !== frame.records_sha256) {
+          || !(tableProof ? tableProof.matches(frame.table_counts, frame.table_sha256) : equalCounts(tableCounts, frame.table_counts))
+          || recordDigest.digest("hex") !== frame.records_sha256) {
           fail("invalid_export", 502);
         }
         trailer = frame;
