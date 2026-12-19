@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .founder_graph_postgres_relational_read import relational_read_sql
+from .founder_graph_postgres_relational_search import relational_search_sql
 
 # Only table identifiers in our own SQL. External content travels as parameters.
 _TABLES = {
@@ -18,7 +19,7 @@ _SOURCE = re.compile(r"\bnebula_graph\.(" + "|".join(_TABLES) + r")\b")
 
 
 def relational_sql(sql: str) -> str:
-    candidate = relational_read_sql(sql)
+    candidate = relational_search_sql(relational_read_sql(sql))
     return _SOURCE.sub(lambda match: "nebula_graph." + _TABLES[match.group(1)], candidate)
 
 
