@@ -15,3 +15,30 @@
 .local-graph__selected button { color: #b8d3ff; text-decoration: underline; text-underline-offset: 2px; }
 .local-graph__selected button:hover { color: #f1f6ff; }
 .local-graph__selected button:focus-visible { outline: 2px solid #9bc7ff; outline-offset: 2px; }
+
+.local-shell__body:has(.local-graph__frame[data-atmosphere]) { padding: 0; }
+.local-graph:has([data-atmosphere]) { height: 100dvh; }
+.local-graph__frame[data-atmosphere] { background: #040811; border: 0; border-radius: 0; }
+.local-graph__frame[data-atmosphere]:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -3px; }
+.local-graph__frame[data-atmosphere] .local-graph__selected {
+  min-width: 250px; max-width: min(424px, 80%); padding: 17px 21px; gap: 7px;
+  background: #0a1020f5; border-color: #cab9994a; border-radius: 16px; font-size: 14px;
+}
+.local-graph__selected > strong { font-size: 17px; line-height: 1.6; text-wrap: balance; }
+.local-graph__selected > span { padding-right: 24px; color: #eccc94; font-size: 12px; letter-spacing: .08em; }
+.local-graph__selected small { color: #d1dbec; font-size: 12px; }
+.local-graph__selected p { margin: 8px 0; line-height: 1.8; text-wrap: pretty; }
+.local-graph__selected > button { font: inherit; font-size: 13px; border-radius: 9px; }
+.local-graph__selected button.sky-close {
+  display: grid; place-items: center; position: absolute; right: 9px; top: 8px;
+  width: 30px; height: 30px; color: #d0d9e4; border: none; background: none; cursor: pointer;
+}
+.local-graph__selected button.sky-close:hover { background: #28384b; color: white; }
+.local-graph__selected button.sky-flight {
+  cursor: pointer; padding: 5px 10px; text-decoration: none; color: #f9dfad;
+  background: #d8c09313; border: 1px solid #d8c09355;
+}
+.local-graph__selected button.sky-flight:hover { background: #d8c09326; }
+.local-graph__selected .sky-flight kbd { margin-left: 5px; font-size: 12px; }
+.local-graph__selected-relations button { color: #d1e5fc; font-size: 13px; line-height: 1.65; text-decoration-color: #96abd470; text-underline-offset: 4px; padding: 6px 3px; }
+.local-graph__selected [aria-label="確認済みの根拠"] { border-top: 1px solid #8d9daf42; padding-top: 10px; margin-top: 6px; }

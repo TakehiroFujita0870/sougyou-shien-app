@@ -92,12 +92,12 @@ async function flushEffects() {
   }
 }
 
-async function mountGraphSurface(client) {
+async function mountGraphSurface(client, sky = false) {
   const container = document.createElement('div');
   document.body.append(container);
   const root = createRoot(container);
   mounted.push({ root, container });
-  await act(async () => root.render(<LocalGraphSurface client={client} onOpenServices={() => {}} />));
+  await act(async () => root.render(<LocalGraphSurface client={client} sky={sky} onOpenServices={() => {}} />));
   await flushEffects();
   return container;
 }
@@ -315,6 +315,49 @@ describe('LocalGraphSurface Facet exploration', () => {
     expect(graphHarness.graph.zoomToFit).not.toHaveBeenCalled();
     expect(graphHarness.graph.zoom.mock.calls.every(args => args.length === 0)).toBe(true);
     expect(graphHarness.graph.d3Force).not.toHaveBeenCalled();
+  });
+
+  it('keeps the sky navigable without clouds and reads evidence only for the chosen link', async () => {
+    graphHarness.release();
+    const client = {
+      getGraph: async () => ({
+        status: 'ready', edges: [], nodes: [
+          { id: 'a', kind: 'idea', label: '宿' },
+          { id: 'b', kind: 'asset', category: 'criterion', label: '再訪を重視' },
+        ],
+        semantic_edges: [{ id: 'r', source_id: 'a', target_id: 'b', predicate: 'GOVERNED_BY',
+          status: 'confirmed', confidence: 1, evidence_ids: [] }],
+      }),
+      getSemanticEdgeProvenance: vi.fn(async () => ({
+        assertion_id: 'r', status: 'ready', evidence: [],
+        section: { title: '概要', section_index: 0, revision: 1, content: '再訪できる仕組み' },
+      })),
+    };
+    const container = await mountGraphSurface(client, true);
+    const frame = container.querySelector('.local-graph__frame');
+    const key = (key) => act(() => { frame.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); });
+    settleGraph();
+    const stars = graphHarness.props.graphData.nodes;
+    const positions = stars.map(({ x, y }) => [x, y]);
+    expect(positions.flat().every(Number.isFinite)).toBe(true);
+    const scale = graphHarness.graph.zoom();
+    clickNode(container, stars[0]);
+    expect(client.getSemanticEdgeProvenance).not.toHaveBeenCalled();
+    expect(graphHarness.props.linkColor(graphHarness.props.graphData.links[0])).toBe('#ffe7ba');
+    key('n');
+    expect(container.querySelector('.local-graph__selected strong').textContent).toBe('宿');
+    act(() => { container.querySelector('.local-graph__selected-relations button').click(); });
+    await flushEffects();
+    expect(client.getSemanticEdgeProvenance).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('再訪できる仕組み');
+    key('Escape');
+    expect(container.querySelector('.local-graph__selected')).toBeNull();
+    key('+');
+    expect(graphHarness.graph.zoom()).toBeGreaterThan(scale);
+    key('0');
+    expect(graphHarness.graph.zoom()).toBe(scale);
+    expect(stars.map(({ x, y }) => [x, y])).toEqual(positions);
+    expect(graphHarness.props.linkLabel({ label: '<i>test</i>' }).children.length).toBe(0);
   });
 
   it('fits only the settled initial layout, then preserves user zoom and dragged positions', async () => {
