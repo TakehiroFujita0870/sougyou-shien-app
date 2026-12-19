@@ -57,6 +57,10 @@ def decode(line):
         fail()
 
 
+def bounded_frames(stream):
+    return iter(lambda: stream.readline(MAX_FRAME_BYTES + 1), b"")
+
+
 def read_frames(frames):
     lines, size = [], 0
     for frame in frames:
@@ -206,7 +210,7 @@ def main():
             for path in sorted((ROOT / "scripts/cloud/relational").glob("[0-9]*.sql")):
                 cursor.execute(path.read_text(encoding="utf-8"))
             cursor.execute("BEGIN")
-            restore_snapshot(cursor, sys.stdin.buffer)
+            restore_snapshot(cursor, bounded_frames(sys.stdin.buffer))
             cursor.execute("COMMIT")
         print("Relational backup restored and verified in isolated PostgreSQL 17.")
     except Exception:

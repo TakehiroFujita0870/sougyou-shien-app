@@ -3,6 +3,7 @@
 Call check(connect) with a fresh, disposable PostgreSQL 17 database only.
 """
 import importlib.util
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -24,6 +25,12 @@ def module(name, path):
 def check(connect):
     legacy_restore = module("legacy_restore", "scripts/cloud/restore-postgres-backup.py")
     restore = module("relational_restore", "scripts/cloud/restore-relational.py")
+    oversized = BytesIO(b"x" * (restore.MAX_FRAME_BYTES * 2))
+    try:
+        restore.read_frames(restore.bounded_frames(oversized))
+        raise AssertionError("accepted an unterminated oversized frame")
+    except restore.RestoreError:
+        assert oversized.tell() == restore.MAX_FRAME_BYTES + 1
     db = connect()
     cur = db.cursor()
 
@@ -93,7 +100,7 @@ def check(connect):
             raise AssertionError("corrupt backup accepted")
         cur.execute("select count(*) from record_versions")
         assert cur.fetchone()[0] == 0
-        restore.restore_snapshot(cur, snapshot.splitlines(keepends=True))
+        restore.restore_snapshot(cur, restore.bounded_frames(BytesIO(snapshot)))
         cur.execute("commit")
         cur.execute("select result from cleanup_receipts where owner_id=%s and id='synthetic-cleanup'", (owner,))
         assert cur.fetchone()[0] == '{"ok":true}'
