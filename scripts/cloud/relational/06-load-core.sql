@@ -24,7 +24,7 @@ begin
   if jsonb_typeof(batch) is distinct from 'array' then
     raise invalid_parameter_value using message='invalid core batch'; end if;
   for n in
-    select * from jsonb_to_recordset(batch) as n(owner_id text,id text,kind text,p jsonb,v jsonb)
+    select * from jsonb_to_recordset(batch) as n(owner_id text,id text,kind text,p jsonb,v jsonb,labels jsonb)
     where kind in ('idea','asset','person','idea_brief_version')
     order by array_position(array['idea','asset','person','idea_brief_version'],kind)
   loop
@@ -33,7 +33,8 @@ begin
       or x->>'id' is distinct from n.id or x->>'owner_id' is distinct from n.owner_id
       or n.p->>'id' is distinct from n.id or n.p->>'owner_id' is distinct from n.owner_id
       or (n.p->>'node_type' is distinct from n.kind and
-          (n.kind<>'idea_brief_version' or n.p ? 'node_type'))
+          (n.kind<>'idea_brief_version' or n.p->>'node_type' is not null
+           or (n.labels @> '["IdeaBriefVersion"]'::jsonb) is not true))
     then raise invalid_parameter_value using message='core identity mismatch'; end if;
     allowed:=common || case n.kind
       when 'idea' then array['title','summary','description','source_text','tags']

@@ -17,7 +17,10 @@ insert into record_versions(owner_id,id,kind,family_id,revision,status,created_a
     case when kind<>'idea_brief_version' then 'active' end,now(),
     case when kind='person' then 'local_only' else 'shareable' end from core_seed;
 select nebula_graph.load_core(jsonb_agg(jsonb_build_object('owner_id','owner-mvp','id',id,'kind',kind,
-  'p',jsonb_build_object('id',id,'owner_id','owner-mvp','node_type',kind,'revision',1),'v',v)))
+  'p',jsonb_build_object('id',id,'owner_id','owner-mvp','revision',1) ||
+    case id when 'lc-report' then '{"node_type":null}'::jsonb when 'lc-report2' then '{}'::jsonb
+      else jsonb_build_object('node_type',kind) end,
+  'labels',case when kind='idea_brief_version' then array['IdeaBriefVersion'] end,'v',v)))
 from core_seed;
 set constraints all immediate;
 set constraints all deferred;
@@ -53,4 +56,9 @@ select pg_temp.reject($q$
     "v":{"owner_id":"owner-mvp","id":"bad-person","kind":"person","name":"非公開",
          "details":{},"contact":{"mail":"synthetic"},"private_notes":""}}]'::jsonb)
   $q$,'23514');
+select pg_temp.reject($q$
+  select load_core('[{"owner_id":"owner-mvp","id":"no-label","kind":"idea_brief_version",
+    "p":{"owner_id":"owner-mvp","id":"no-label","node_type":null},
+    "v":{"owner_id":"owner-mvp","id":"no-label"}}]'::jsonb)
+  $q$,'22023');
 drop table core_seed;

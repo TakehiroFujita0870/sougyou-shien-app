@@ -6,7 +6,7 @@ create table record_shapes (
   owner_id text not null, id text not null, kind text not null,
   element_id text not null, labels text[] not null,
   outer_keys text[] not null, payload_keys text[] not null,
-  outer_revision integer, created_text text, updated_text text,
+  outer_revision integer, null_node_type boolean not null, created_text text, updated_text text,
   command_fingerprint text, search_text text,
   primary key(owner_id,id), unique(owner_id,element_id),
   foreign key(owner_id,kind,id) references record_versions(owner_id,kind,id)
@@ -119,10 +119,10 @@ begin
   if written<>expected then raise check_violation using message='unresolved or stale version family'; end if;
 
   insert into record_shapes(owner_id,id,kind,element_id,labels,outer_keys,payload_keys,
-                            outer_revision,created_text,updated_text,command_fingerprint,search_text)
+                            outer_revision,null_node_type,created_text,updated_text,command_fingerprint,search_text)
   select owner_id,id,kind,element_id,labels,array(select jsonb_object_keys(p)),
     array(select jsonb_object_keys(v)),(p->>'revision')::int,
-    v->>'created_at',v->>'updated_at',p->>'command_fingerprint',p->>'search_text'
+    coalesce(p->'node_type'='null'::jsonb,false),v->>'created_at',v->>'updated_at',p->>'command_fingerprint',p->>'search_text'
   from jsonb_to_recordset(batch) as n(owner_id text,id text,kind text,element_id text,labels text[],p jsonb,v jsonb)
   where kind not like 'FounderGraph%';
 end $$;
