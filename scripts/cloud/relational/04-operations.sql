@@ -43,12 +43,26 @@ create view current_campaign_states with (security_invoker=true) as
 create function check_campaign_snapshot() returns trigger language plpgsql
 set search_path=pg_catalog,nebula_graph,pg_temp as $$
 begin
+  -- Check both neighbours even when historical states arrive out of order.
+  if exists (select from (
+    select s.*,lag(status) over w previous_status,
+      lag(authorization_revision) over w previous_revision,
+      lag(authorization_snapshot_id) over w previous_snapshot
+    from campaign_states s where s.owner_id=new.owner_id and s.campaign_id=new.campaign_id
+    window w as (order by aggregate_revision)
+  ) chain where authorization_revision<previous_revision
+    or (authorized and previous_status in ('revoked','cancelled'))
+    or (previous_snapshot is not null and authorization_revision=previous_revision
+        and authorization_snapshot_id is distinct from previous_snapshot))
+  then raise check_violation using message='invalid authorization transition'; end if;
   if new.authorized and exists (
     select from campaign_states s where s.owner_id=new.owner_id and s.campaign_id=new.campaign_id
       and s.authorized and s.authorization_snapshot_id=new.authorization_snapshot_id
-      and (s.authorization_revision,s.scope,s.target_idea_id,s.allowed_categories,s.expires_at)
+      and (s.authorization_revision,s.scope,s.target_idea_id,s.allowed_categories,s.expires_at,
+           s.approved_at,s.questions,s.trial_budget,s.external_sources)
           is distinct from
-          (new.authorization_revision,new.scope,new.target_idea_id,new.allowed_categories,new.expires_at)
+          (new.authorization_revision,new.scope,new.target_idea_id,new.allowed_categories,new.expires_at,
+           new.approved_at,new.questions,new.trial_budget,new.external_sources)
   ) then raise check_violation using message='conflicting campaign authorization snapshot'; end if;
   return null;
 end $$;

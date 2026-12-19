@@ -33,6 +33,12 @@ select pg_temp.reject($q$insert into record_versions(owner_id,id,kind,family_id,
 insert into campaign_states(owner_id,campaign_id,aggregate_revision,authorization_revision,status,authorized,
   trial_budget,run_count,scope,authorization_snapshot_id,prior_authorization_snapshot_id)
   values ('owner-mvp','campaign-1',2,2,'revoked',false,2,0,'{}','auth-2','auth-1');
+select pg_temp.reject($q$insert into campaign_states(owner_id,campaign_id,aggregate_revision,
+  authorization_revision,status,authorized,trial_budget,run_count,scope,expires_at,approved_at,authorization_snapshot_id)
+  values ('owner-mvp','campaign-1',3,1,'approved',true,2,0,'{}',now()+interval '1 day',now(),'auth-1')$q$,'23514');
+select pg_temp.reject($q$insert into campaign_states(owner_id,campaign_id,aggregate_revision,
+  authorization_revision,status,authorized,trial_budget,run_count,scope,expires_at,approved_at,authorization_snapshot_id)
+  values ('owner-mvp','campaign-1',3,3,'approved',true,2,0,'{}',now()+interval '1 day',now(),'auth-3')$q$,'23514');
 do $$ begin
   if (select authorized from current_campaign_states where campaign_id='campaign-1')
   then raise exception 'revocation lost'; end if;
