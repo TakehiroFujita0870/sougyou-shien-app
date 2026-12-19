@@ -29,7 +29,7 @@ begin
     n.v->>'target_kind',n.v->>'target_id',n.v->>'basis',n.v->>'based_on_brief_id',
     (n.v->>'based_on_brief_revision')::integer,(n.v->>'based_on_brief_section_index')::integer,
     (n.v->>'based_on_brief_quote_start')::integer,(n.v->>'based_on_brief_quote_end')::integer,
-    (n.v->>'confidence')::double precision,(n.v->>'valid_from')::timestamptz,
+    (n.v->>'confidence')::numeric,(n.v->>'valid_from')::timestamptz,
     (n.v->>'expires_at')::timestamptz,n.v->>'provenance_id',n.v->>'valid_from',n.v->>'expires_at'
   from jsonb_to_recordset(batch) as n(owner_id text,id text,kind text,p jsonb,v jsonb)
   where n.kind='relation_assertion';
