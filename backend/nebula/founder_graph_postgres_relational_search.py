@@ -8,6 +8,7 @@ from __future__ import annotations
 from .founder_graph_postgres_brief_read import _BRIEF_HISTORY
 from .founder_graph_postgres_mcp_read import _FETCH_FAMILY, _FETCH_MANY_TARGETS
 from .founder_graph_postgres_search import (
+    _EXACT_TITLE_CANDIDATES, _EXACT_TITLE_JOIN,
     _READ_NODE_ROWS, _READ_NODE_FAMILIES, _READ_ASSERTION_FAMILIES, _READ_NEIGHBORHOOD_EDGES,
 )
 from .founder_graph_postgres_index import _INDEX_NODE_IDENTITY
@@ -31,6 +32,17 @@ _HYDRATE = """cross join lateral (
   where n.owner_id=s.owner_id and n.id=s.id and n.kind=s.kind and n.element_id=s.element_id
   offset 0
 ) n"""
+
+# Keep the canonical title comparison and lexical candidate limit intact.
+# Joining the full typed view by element alone can reconstruct every record
+# before matching even one title. Bind all four keys to each candidate first.
+_EXACT_TITLE = _EXACT_TITLE_CANDIDATES.replace(_EXACT_TITLE_JOIN, """cross join lateral (
+    select n.record from nebula_graph.typed_nodes n
+    where n.owner_id=d.owner_id and n.id=d.node_id and n.kind=d.node_type
+      and n.element_id=d.element_id
+    offset 0
+  ) current""")
+
 
 _FETCH_ONE = f"""
 with recursive {_SHAPES}, target as materialized (
@@ -197,6 +209,7 @@ _REPLACEMENTS = {
         (_FETCH_FAMILY, _FETCH_ONE), (_FETCH_MANY_TARGETS, _FETCH_MANY),
         (_READ_NODE_ROWS, _NODE_ROWS), (_READ_NODE_FAMILIES, _NODE_FAMILIES),
         (_READ_ASSERTION_FAMILIES, _ASSERTIONS), (_READ_NEIGHBORHOOD_EDGES, _NEIGHBORS),
+        (_EXACT_TITLE_CANDIDATES, _EXACT_TITLE),
         (_INDEX_NODE_IDENTITY, _IDENTITY), (_BRIEF_HISTORY, _HISTORY),
     )
     for variant in (original, _typed_names(original))
