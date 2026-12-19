@@ -15,7 +15,7 @@ SCHEMAS = Path(__file__).parent / "relational"
 
 
 @contextmanager
-def isolated_postgres():
+def isolated_postgres(*, search=False):
     name = f"nebula-relational-{os.getpid()}"
     password = secrets.token_hex(24)
 
@@ -28,7 +28,8 @@ def isolated_postgres():
         )
 
     docker("run", "--rm", "-d", "--name", name, "-e", "POSTGRES_PASSWORD",
-           "-p", "127.0.0.1::5432", "postgres:17-alpine")
+           "-p", "127.0.0.1::5432",
+           "public.ecr.aws/supabase/postgres:17.12.0.002" if search else "postgres:17-alpine")
     try:
         port = int(docker("port", name, "5432/tcp").stdout.splitlines()[0].rsplit(":", 1)[1])
 
@@ -124,15 +125,22 @@ def check_waiting_writer(connect, cur):
         cur.execute("grant insert on input_nodes,input_edges,input_states to nebula_graph_writer")
 
 
-def migration_contract():
+def migration_contract(*, search=False):
     pg.paramstyle = "pyformat"
     # A second empty cluster includes the real v1 roles and the v1 intake tables.
     # The first cluster tests sealed table privileges without legacy grants.
-    with isolated_postgres() as connect, connect() as db:
+    with isolated_postgres(search=search) as connect, connect() as db:
         cur = db.cursor()
-        cur.execute("create role anon; create role authenticated; create role service_role bypassrls;")
+        for role in ("anon", "authenticated", "service_role"):
+            cur.execute("select 1 from pg_roles where rolname=%s", (role,))
+            if not cur.fetchone():
+                cur.execute("create role " + role + (" bypassrls" if role == "service_role" else ""))
         for name in ("store", "reader", "runtime", "aggregate", "runtime-integrity"):
             cur.execute((SCHEMAS.parent / f"graph-{name}.sql").read_text(encoding="utf-8"))
+        if search:
+            cur.execute("grant nebula_graph_reader,nebula_graph_writer to postgres with inherit false, set true")
+            for name in ("search", "search-index-queue", "search-source-generation"):
+                cur.execute((SCHEMAS.parent / f"graph-{name}.sql").read_text(encoding="utf-8"))
         for path in sorted(SCHEMAS.glob("[0-9]*.sql")):
             cur.execute(path.read_text(encoding="utf-8"))
         for path in sorted((SCHEMAS / "integration").glob("*.sql")):
@@ -145,6 +153,8 @@ def migration_contract():
         cur.execute("commit")
         for name in ("01-reader", "02-writer"):
             cur.execute((SCHEMAS / "activation" / f"{name}.sql").read_text(encoding="utf-8"))
+        if search:
+            cur.execute((SCHEMAS / "activation/03-index.sql").read_text(encoding="utf-8"))
         with connect() as stale:
             snapshot = stale.cursor()
             snapshot.execute("begin isolation level repeatable read")
@@ -172,7 +182,10 @@ def migration_contract():
             has_table_privilege('nebula_graph_writer','write_journal','select'),
             has_table_privilege('anon','input_edges','insert')""")
         assert not any(cur.fetchone())
-        cur.execute((SCHEMAS / "activation/tests/reverse.sql").read_text(encoding="utf-8"))
+        if search:
+            runpy.run_path(str(SCHEMAS / "integration/search_replay.py"))["check"](connect)
+        else:
+            cur.execute((SCHEMAS / "activation/tests/reverse.sql").read_text(encoding="utf-8"))
 
 
 def compare_source_text(cur):
@@ -202,7 +215,7 @@ def main():
             cur.execute(path.read_text(encoding="utf-8"))
         compare_source_text(cur)
         competing_update(connect, db)
-    migration_contract()
+    migration_contract(search=os.environ.get("NEBULA_RELATIONAL_SEARCH_TEST") == "1")
     print("PostgreSQL 17 relational checks passed")
 
 
