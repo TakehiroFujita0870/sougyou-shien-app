@@ -5,6 +5,7 @@ private payloads are projected after the candidate window has been selected.
 """
 from __future__ import annotations
 
+from .founder_graph_postgres_brief_read import _BRIEF_HISTORY
 from .founder_graph_postgres_mcp_read import _FETCH_FAMILY, _FETCH_MANY_TARGETS
 from .founder_graph_postgres_search import (
     _READ_NODE_ROWS, _READ_NODE_FAMILIES, _READ_ASSERTION_FAMILIES, _READ_NEIGHBORHOOD_EDGES,
@@ -131,6 +132,27 @@ from shapes where owner_id=%(owner_id)s and id=%(node_id)s
 order by element_id limit 2
 """
 
+# Select only this owner's report history before rebuilding the payloads.
+_HISTORY = f"""
+with history as materialized (
+  select s.owner_id,s.id,s.kind,s.element_id,
+    case when s.outer_revision::text ~ '^[0-9]{{1,9}}$' then s.outer_revision end as revision
+  from nebula_graph.record_shapes s join nebula_graph.record_versions v using(owner_id,id,kind)
+  where s.owner_id=%(owner_id)s and s.kind='idea_brief_version' and v.family_id=%(root_id)s
+    and 'idea_lineage_root_id'=any(s.outer_keys) and 'IdeaBriefVersion'=any(s.labels)
+  order by revision nulls first,s.id limit %(row_limit)s
+)
+select s.id,s.owner_id,n.record->'properties'->>'node_type' as node_type,s.revision,
+  n.record->'properties'->>'idea_lineage_root_id' as idea_lineage_root_id,
+  n.record->'properties'->>'supersedes_id' as supersedes_id,
+  n.record->'properties'->>'payload_json' as payload_json
+from history s {_HYDRATE}
+order by s.revision nulls first,s.id
+"""
+
+# Select the bounded edges first. A hub must only be reconstructed once,
+# even when many incoming and outgoing links touch it. Keep malformed
+# edges visible to the decoder so they cannot silently lose an endpoint.
 _NEIGHBORS = f"""
 with {_SHAPES}, targets as materialized (
   select id from shapes where owner_id=%(owner_id)s and id=any(%(node_ids)s::text[])
@@ -140,20 +162,26 @@ with {_SHAPES}, targets as materialized (
   union
   select w.element_id from nebula_graph.link_witnesses w join targets t on t.id=w.to_id
   where w.owner_id=%(owner_id)s and w.kind=any(%(edge_types)s::text[]) and w.element_id is not null
+), selected as materialized (
+  select e.element_id,e.source_element_id,e.target_element_id,e.record
+  from candidates c join nebula_graph.typed_relationships e
+    on e.owner_id=%(owner_id)s and e.element_id=c.element_id
+  order by e.element_id limit %(row_limit)s
+), touched as materialized (
+  select source_element_id as element_id from selected
+  union select target_element_id from selected
+), endpoints as materialized (
+  select s.element_id,n.record
+  from touched t join nebula_graph.record_shapes s
+    on s.owner_id=%(owner_id)s and s.element_id=t.element_id
+  {_HYDRATE}
 )
 select e.element_id as edge_element_id,e.source_element_id,e.target_element_id,e.record as edge_record,
   a.record as source_record,b.record as target_record
-from candidates c cross join lateral (
-  select * from nebula_graph.typed_relationships e
-  where e.owner_id=%(owner_id)s and e.element_id=c.element_id offset 0
-) e cross join lateral (
-  select record from nebula_graph.typed_nodes n
-  where n.owner_id=%(owner_id)s and n.element_id=e.source_element_id offset 0
-) a cross join lateral (
-  select record from nebula_graph.typed_nodes n
-  where n.owner_id=%(owner_id)s and n.element_id=e.target_element_id offset 0
-) b
-order by e.element_id limit %(row_limit)s
+from selected e
+left join endpoints a on a.element_id=e.source_element_id
+left join endpoints b on b.element_id=e.target_element_id
+order by e.element_id
 """
 
 
@@ -169,7 +197,7 @@ _REPLACEMENTS = {
         (_FETCH_FAMILY, _FETCH_ONE), (_FETCH_MANY_TARGETS, _FETCH_MANY),
         (_READ_NODE_ROWS, _NODE_ROWS), (_READ_NODE_FAMILIES, _NODE_FAMILIES),
         (_READ_ASSERTION_FAMILIES, _ASSERTIONS), (_READ_NEIGHBORHOOD_EDGES, _NEIGHBORS),
-        (_INDEX_NODE_IDENTITY, _IDENTITY),
+        (_INDEX_NODE_IDENTITY, _IDENTITY), (_BRIEF_HISTORY, _HISTORY),
     )
     for variant in (original, _typed_names(original))
 }
