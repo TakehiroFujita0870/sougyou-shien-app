@@ -1,7 +1,13 @@
 {
-  "updated_at": "2026-12-19T02:37:41Z",
-  "baseline_main": "75c9c7573e4e",
+  "updated_at": "2026-12-19T03:35:59Z",
+  "baseline_main": "7085a2efee85",
   "items": [
+    {
+      "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
+      "implementation": "not_started", "verification": "not_verified", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
+      "note": "全体計画 R-0 の棚卸しと設計まで。次は R-1・2 で一案から判断基準と出典をたどる読取と旧形式の例外を検証する。稼働中の保存先を維持している。",
+      "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"}]
+    },
     {
       "id": "cloud_immediate_index", "title": "新規保存直後の検索反映", "scope": "committed-mcp-write-targeted-search-index",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
@@ -41,7 +47,7 @@
     {
       "id": "cloud_private_mcp_read", "title": "既存記録とレポートのクラウドMCP読取", "scope": "private-owner-shareable-fetch-and-current-brief",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
-      "note": "本人専用の内部MCPで、現行の共有記録と最新Markdownレポートを読み取れる。通常ChatGPTの接続はまだ架空メモ用で、製品切替とは区別する。検索とレポート書込は未公開。",
+      "note": "本人専用の内部MCPで、現行の共有記録と最新Markdownレポートの読取を検証した。後続の通常接続の稼働状態は cloud_product_cutover を参照する。",
       "evidence": [{"recorded_at": "2026-12-11T15:48:51Z", "scope": "private-owner-shareable-fetch-and-current-brief", "result": "passed", "reference": "PR #489/#490。配備ec226a12の内部catalogはfetch/fetch_idea_briefと実装済みcapture3種だけ。認証済みCLIの私的previewから現行Idea/Asset39件を検査し、共有可36件はID一致で取得、非共有3件は404、想定外応答0。Brief12件を取得、1件は未作成、Markdownを持つ10件は本人UIの保存本文と全文一致。件数・状態だけを出力し私的本文やIDをログへ出さず、架空記録の追加なし。一時CLI待受は停止し閉鎖済み。Worker全ルート34件と全体CI成功。"}]
     },
     {
