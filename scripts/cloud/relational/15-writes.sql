@@ -42,6 +42,9 @@ begin
     or jsonb_typeof(p->'id') is distinct from 'string'
   then raise check_violation using message='invalid write identity or isolation'; end if;
   perform pg_advisory_xact_lock(hashtextextended('nebula-write:owner-mvp',0));
+  -- A statement may have checked INSERT before waiting on a cutover lock.
+  if not has_table_privilege('nebula_graph_writer',tg_relid,'insert') then
+    raise insufficient_privilege using message='writer route closed'; end if;
   op:=case tg_table_name when 'input_nodes' then 'node' when 'input_edges' then 'relationship'
     when 'input_states' then 'snapshot' end;
   if op<>'snapshot' then

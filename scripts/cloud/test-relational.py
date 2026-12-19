@@ -90,6 +90,40 @@ def competing_update(connect, db):
     assert cur.fetchone()[0] == "idea-0"
 
 
+def check_waiting_writer(connect, cur):
+    # Block an INSERT after its privilege check, revoke the route, then unblock.
+    cur.execute("select element_id,record::text from write_journal where operation='node' limit 1")
+    row = cur.fetchone()
+    with connect() as writer, ThreadPoolExecutor(1) as pool:
+        other = writer.cursor()
+        other.execute("begin; set local role nebula_graph_writer")
+        other.execute("select pg_backend_pid()")
+        pid = other.fetchone()[0]
+        cur.execute("begin")
+        cur.execute("select pg_advisory_xact_lock(hashtextextended('nebula-write:owner-mvp',0))")
+        future = pool.submit(other.execute, "insert into input_nodes values(%s,%s::jsonb)", tuple(row))
+        try:
+            for _ in range(100):
+                cur.execute("select pg_backend_pid()=any(pg_blocking_pids(%s))", (pid,))
+                if cur.fetchone()[0]:
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError("writer did not reach the cutover lock")
+            cur.execute("revoke insert on input_nodes,input_edges,input_states from nebula_graph_writer")
+            cur.execute("commit")
+        finally:
+            cur.execute("rollback")
+        try:
+            future.result()
+        except pg.DatabaseError as exc:
+            assert exc.args[0]["C"] == "42501" and "route closed" in exc.args[0]["M"]
+        else:
+            raise AssertionError("waiting writer slipped through the closed route")
+        other.execute("rollback")
+        cur.execute("grant insert on input_nodes,input_edges,input_states to nebula_graph_writer")
+
+
 def migration_contract():
     pg.paramstyle = "pyformat"
     # A second empty cluster includes the real v1 roles and the v1 intake tables.
@@ -104,10 +138,30 @@ def migration_contract():
         for path in sorted((SCHEMAS / "integration").glob("*.sql")):
             cur.execute(path.read_text(encoding="utf-8"))
 
+        cur.execute("""insert into runtime_receipts(owner_id,idempotency_key,operation,fingerprint,receipt)
+                     values ('owner-mvp','pre-existing','synthetic',repeat('a',64),'{}')""")
+        cur.execute("begin isolation level repeatable read")
+        cur.execute("select migrate_v1()")
+        cur.execute("commit")
         for name in ("01-reader", "02-writer"):
             cur.execute((SCHEMAS / "activation" / f"{name}.sql").read_text(encoding="utf-8"))
-        for name in ("idea", "source"):
-            runpy.run_path(str(SCHEMAS / "integration" / f"{name}_replay.py"))["check"](connect)
+        with connect() as stale:
+            snapshot = stale.cursor()
+            snapshot.execute("begin isolation level repeatable read")
+            snapshot.execute("select count(*) from write_journal")
+            assert snapshot.fetchone()[0] == 0
+            for name in ("idea", "source"):
+                runpy.run_path(str(SCHEMAS / "integration" / f"{name}_replay.py"))["check"](connect)
+            snapshot.execute("revoke insert on input_nodes,input_edges,input_states from nebula_graph_writer")
+            try:
+                snapshot.execute("select restore_v1_delta()")
+            except pg.DatabaseError as exc:
+                assert exc.args[0]["C"] == "23514" and "current committed" in exc.args[0]["M"]
+            else:
+                raise AssertionError("stale recovery missed the second connection")
+            finally:
+                snapshot.execute("rollback")
+        check_waiting_writer(connect, cur)
         cur.execute("""select count(*) from write_journal""")
         assert cur.fetchone()[0] > 0
         cur.execute("""select count(*) from runtime_nodes where
@@ -118,6 +172,7 @@ def migration_contract():
             has_table_privilege('nebula_graph_writer','write_journal','select'),
             has_table_privilege('anon','input_edges','insert')""")
         assert not any(cur.fetchone())
+        cur.execute((SCHEMAS / "activation/tests/reverse.sql").read_text(encoding="utf-8"))
 
 
 def compare_source_text(cur):
