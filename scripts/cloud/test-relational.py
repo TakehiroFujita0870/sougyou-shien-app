@@ -1,0 +1,108 @@
+"""Run synthetic relational contracts in a disposable PostgreSQL 17 database."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import time
+
+import pg8000.dbapi as pg
+
+SCHEMAS = Path(__file__).parent / "relational"
+
+
+@contextmanager
+def isolated_postgres():
+    name = f"nebula-relational-{os.getpid()}"
+    password = secrets.token_hex(24)
+
+    def docker(*args, check=True):
+        return subprocess.run(
+            [os.environ.get("NEBULA_DOCKER_CLI", "docker"), *args],
+            capture_output=True, text=True, timeout=120, check=check,
+            env={**os.environ, "POSTGRES_PASSWORD": password,
+                 "WSLENV": os.environ.get("WSLENV", "") + ":POSTGRES_PASSWORD/w"},
+        )
+
+    docker("run", "--rm", "-d", "--name", name, "-e", "POSTGRES_PASSWORD",
+           "-p", "127.0.0.1::5432", "postgres:17-alpine")
+    try:
+        port = int(docker("port", name, "5432/tcp").stdout.splitlines()[0].rsplit(":", 1)[1])
+
+        def connect():
+            db = pg.connect(host="127.0.0.1", port=port, user="postgres", password=password,
+                            database="postgres", timeout=12)
+            db.autocommit = True
+            db.cursor().execute("set search_path to nebula_graph,pg_catalog")
+            return db
+
+        for _ in range(80):
+            if docker("exec", name, "pg_isready", "-h", "127.0.0.1", "-U", "postgres",
+                      check=False).returncode == 0:
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("isolated PostgreSQL readiness failed")
+        yield connect
+    finally:
+        docker("rm", "-f", name)
+
+
+def competing_update(connect, db):
+    # Let a second writer actually block on the same version before the first commits.
+    sql = """update record_versions set is_head=false where owner_id='owner-mvp'
+             and id='idea-0' and revision=0 and is_head returning id"""
+    cur = db.cursor()
+    other = connect()
+    second = other.cursor()
+    second.execute("select pg_backend_pid()")
+    pid = second.fetchone()[0]
+    cur.execute("begin")
+    cur.execute(sql)
+    assert cur.fetchone()[0] == "idea-0"
+    with ThreadPoolExecutor(1) as pool:
+        blocked = pool.submit(second.execute, sql)
+        try:
+            for _ in range(100):
+                cur.execute("select pg_backend_pid()=any(pg_blocking_pids(%s))", (pid,))
+                if cur.fetchone()[0]:
+                    break
+                time.sleep(0.02)
+            else:
+                raise AssertionError("expected second editor to be waiting for the first")
+            cur.execute("""
+                insert into record_versions(owner_id,id,kind,family_id,revision,prev_id,status,created_at)
+                values ('owner-mvp','idea-1','idea','idea-0',1,'idea-0','draft',now());
+                insert into ideas(owner_id,id,title) values ('owner-mvp','idea-1','改訂後');
+                commit
+            """)
+        finally:
+            try:
+                cur.execute("rollback")
+                blocked.result()
+            finally:
+                other.close()
+    assert second.rowcount == 0
+    cur.execute("select idea_version_id from reports where owner_id='owner-mvp' and id='report-1'")
+    assert cur.fetchone()[0] == "idea-0"
+
+
+def main():
+    with isolated_postgres() as connect, connect() as db:
+        cur = db.cursor()
+        cur.execute("""
+            create role anon; create role authenticated; create role service_role bypassrls;
+            create role nebula_graph_reader; create role nebula_graph_writer;
+            create schema nebula_graph;
+        """)
+        for path in sorted(SCHEMAS.glob("[0-9]*.sql")):
+            cur.execute(path.read_text(encoding="utf-8"))
+        for path in sorted((SCHEMAS / "tests").glob("*.sql")):
+            cur.execute(path.read_text(encoding="utf-8"))
+        competing_update(connect, db)
+        print("PostgreSQL 17 relational checks passed")
+
+
+if __name__ == "__main__":
+    main()
