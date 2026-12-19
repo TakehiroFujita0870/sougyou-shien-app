@@ -373,6 +373,28 @@ def read_local_home(store: HomeStore, *, owner_id: str, storage_status: str = "r
                 current = parent
             raise ValueError("idea lineage exceeds display limit")
 
+        # Only current, displayable reports participate. Shared evidence is
+        # checked once per request, then mapped back in each section's order.
+        current_briefs = {}
+        stale_briefs = set()
+        if briefs_by_root:
+            for identity, kind, _, _ in records:
+                if kind != "idea" or identity in superseded:
+                    continue
+                brief = briefs_by_root.get(idea_root(identity))
+                if brief is None:
+                    continue
+                if idea_aliases.get(brief.based_on_idea_id, brief.based_on_idea_id) == identity:
+                    current_briefs[identity] = brief
+                else:
+                    stale_briefs.add(identity)
+        evidence_ids = tuple(dict.fromkeys(
+            evidence_id for brief in current_briefs.values()
+            for section in brief.sections for evidence_id in section.evidence_ids
+        ))
+        read_citations = getattr(store, "read_citations", None)
+        citation_map = read_citations(owner_id, evidence_ids) if evidence_ids and callable(read_citations) else {}
+
         ideas = []
         assets = []
         profile = None
@@ -391,8 +413,8 @@ def read_local_home(store: HomeStore, *, owner_id: str, storage_status: str = "r
                     "revision": revision,
                     "research_status": _research_status(payload, idea_statuses.get(identity)),
                 }
-                brief = briefs_by_root.get(idea_root(identity)) if briefs_by_root else None
-                if brief is not None and idea_aliases.get(brief.based_on_idea_id, brief.based_on_idea_id) == identity:
+                brief = current_briefs.get(identity)
+                if brief is not None:
                     report_projection = project_idea_brief_for_read(brief.report_markdown, brief.sections)
                     display["brief_sections"] = list(report_projection.section_contents)
                     display["brief_revision"] = brief.revision
@@ -401,11 +423,6 @@ def read_local_home(store: HomeStore, *, owner_id: str, storage_status: str = "r
                         display["report_projection"] = report_projection.metadata
                     if brief.origin is not None:
                         display["brief_origin"] = brief.origin
-                    evidence_ids = tuple(dict.fromkeys(
-                        evidence_id for section in brief.sections for evidence_id in section.evidence_ids
-                    ))
-                    read_citations = getattr(store, "read_citations", None)
-                    citation_map = read_citations(owner_id, evidence_ids) if callable(read_citations) else {}
                     chapter_citations: list[list[dict[str, str]]] = [[] for _ in range(8)]
                     for section in brief.sections:
                         if 0 <= section.index < 8:
@@ -432,7 +449,7 @@ def read_local_home(store: HomeStore, *, owner_id: str, storage_status: str = "r
                     ):
                         # The report documents research, but URL-only links are not verified Evidence.
                         display["research_status"] = "researched_url_only"
-                elif brief is not None and isinstance(payload.get("provenance"), Mapping) and payload["provenance"].get("operation") == "revise_idea":
+                elif identity in stale_briefs and isinstance(payload.get("provenance"), Mapping) and payload["provenance"].get("operation") == "revise_idea":
                     # Research for the prior content remains in history, not current.
                     display["research_status"] = "unresearched"
                 ideas.append((timestamp, display))

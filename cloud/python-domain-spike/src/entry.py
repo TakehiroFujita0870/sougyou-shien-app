@@ -26,6 +26,30 @@ _INDEX_CRON = "*/15 * * * *"
 _DAILY_CRON = "0 1 * * *"
 
 
+class _BrowserGraphStore(PostgresGraphViewStore):
+    """Preserve the owner graph when only the optional citation step times out."""
+
+    def __init__(self, fetch_rows, cursor):
+        super().__init__(fetch_rows)
+        self.cursor = cursor
+        self.citations_unavailable = False
+
+    def read_idea_citations(self, owner_id, idea_ids):
+        if not idea_ids:
+            return ()
+        self.cursor.execute("SAVEPOINT graph_citations")
+        try:
+            citations = super().read_idea_citations(owner_id, idea_ids)
+        except database.dbapi.DatabaseError as error:
+            if not any(isinstance(arg, dict) and arg.get("C") == "57014" for arg in error.args):
+                raise
+            self.cursor.execute("ROLLBACK TO SAVEPOINT graph_citations")
+            self.citations_unavailable = True
+            citations = ()
+        self.cursor.execute("RELEASE SAVEPOINT graph_citations")
+        return citations
+
+
 def _usable_scheduled_env(value):
     try:
         for name in ("HYPERDRIVE", "HYPERDRIVE_WRITE"):
@@ -252,7 +276,10 @@ class Default(WorkerEntrypoint):
                 if path == "/home":
                     projection = read_local_home(PostgresHomeStore(fetch_rows), owner_id=OWNER_ID)
                 elif path == "/graph":
-                    projection = read_local_graph(PostgresGraphViewStore(fetch_rows), owner_id=OWNER_ID)
+                    store = _BrowserGraphStore(fetch_rows, cursor)
+                    projection = read_local_graph(store, owner_id=OWNER_ID)
+                    if store.citations_unavailable:
+                        projection["citations_unavailable"] = True
                 elif path == "/overview":
                     projection = json_value(read_local_overview(PostgresStatusStore(fetch_rows), owner_id=OWNER_ID))
                 elif path == "/graph-processing":

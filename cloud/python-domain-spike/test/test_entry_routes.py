@@ -266,6 +266,46 @@ class EntrypointRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [False])
         self.assertEqual(result.body, {"status": "ready", "assets": []})
 
+    async def test_only_cancelled_citation_lookup_can_return_a_partial_owner_graph(self):
+        worker = entry.Default(env=object())
+        commands = []
+
+        class Cursor:
+            def execute(self, statement):
+                commands.append(statement)
+
+        @asynccontextmanager
+        async def transaction(_env, *, write=False):
+            self.assertFalse(write)
+            yield Cursor()
+
+        def project(store, *, owner_id):
+            self.assertEqual(owner_id, entry.OWNER_ID)
+            edges = store.read_idea_citations(owner_id, ["idea-1"])
+            return {"status": "ready", "nodes": [{"id": "idea-1"}], "edges": list(edges)}
+
+        with patch.object(database, "cursor_transaction", transaction), patch.object(entry, "read_local_graph", project):
+            for code in ("57014", "42501"):
+                commands.clear()
+                error = database.dbapi.DatabaseError({"C": code, "M": "not for the client"})
+                with patch.object(entry.PostgresGraphViewStore, "read_idea_citations", side_effect=error):
+                    response = await worker._read_projection("/graph")
+                if code == "57014":
+                    self.assertEqual(response.body, {"status": "ready", "nodes": [{"id": "idea-1"}],
+                                                     "edges": [], "citations_unavailable": True})
+                    self.assertTrue(any(sql.startswith("ROLLBACK TO SAVEPOINT") for sql in commands))
+                else:
+                    self.assertEqual(response.status, 503)
+                    self.assertEqual(response.body, {"code": "unavailable"})
+
+        # A cancelled base node lookup cannot be mistaken for missing citations.
+        with patch.object(database, "cursor_transaction", transaction), patch.object(
+            entry.PostgresGraphViewStore, "read_nodes", side_effect=database.dbapi.DatabaseError({"C": "57014"}),
+        ):
+            response = await worker._read_projection("/graph")
+            self.assertEqual(response.status, 503)
+            self.assertEqual(response.body, {"code": "unavailable"})
+
     async def test_health_only_reports_live_select_success(self):
         worker = entry.Default(env=object())
 
