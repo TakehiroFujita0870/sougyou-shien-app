@@ -8,6 +8,7 @@ import json
 
 from .founder_graph_neo4j_codec import json_value
 from .founder_graph_read import GraphReadNotFoundError
+from .graph_grounding_projection import PROJECTION_VERSION, compare_grounding_projection, verified_grounding
 
 EXCLUDED = {"archived", "deleted", "superseded", "retracted", "expired", "cancelled", "revoked"}
 MANAGEMENT = {"SUPERSEDES", "HAS_REVISION", "HAS_SOURCE_REVISION", "CURRENT_SOURCE_REVISION", "HAS_RUN", "PRODUCED",
@@ -99,6 +100,8 @@ def legacy_relations(writes):
 
 def safe_graph(writes, reads):
     payloads, structural = inventory(writes)
+    restricted = getattr(reads, "nonshareable_edges", frozenset)()
+    shareable_edges = tuple(e for e in structural if e not in restricted)
     owner = writes.owner_id
     safe, invalid, public_briefs = {}, [], set()
     # Canonical fetch enforces current lifecycle, source lineage and egress policy.
@@ -158,7 +161,8 @@ def safe_graph(writes, reads):
     else:
         for identity in idea_ids:
             try:
-                public_briefs.add(reads.fetch_idea_brief(identity, owner_id=owner)["brief_id"])
+                brief_id = reads.fetch_idea_brief(identity, owner_id=owner)["brief_id"]
+                public_briefs.add(brief_id)
             except GraphReadNotFoundError:
                 pass
     for identity in sorted(public_briefs):
@@ -210,8 +214,12 @@ def safe_graph(writes, reads):
             continue
         edges.add((step.source_id, step.predicate, step.target_id, "semantic"))
         safe[identity] = {"id": identity, "kind": "relation_assertion", "revision": payload.get("revision", 0)}
+    legacy_keys = set()
     for relation in legacy_relations(writes):
         source, target = relation["source_id"], relation["target_id"]
+        legacy_keys.add((source, relation["relation"], target))
+        if (source, relation["relation"], target) in restricted:
+            continue
         if source not in safe or target not in safe or any(e not in safe for e in relation.get("evidence_ids", ())):
             continue
         expiry = relation.get("expires_at")
@@ -221,11 +229,28 @@ def safe_graph(writes, reads):
                             "state": "expired" if expired else "inactive_or_unsubstantiated"})
         else:
             edges.add((source, relation["relation"], target, "semantic"))
-    for source, relation, target in structural:
+    for source, relation, target in shareable_edges:
+        if (source, relation, target) in legacy_keys:
+            continue
         if source in safe and target in safe:
             if relation in MANAGEMENT or relation in GROUNDING:
                 category = "management" if relation in MANAGEMENT else "grounding"
                 edges.add((source, relation, target, category))
+    previous_edges = edges.copy()
+    # A raw structural witness cannot make a contradictory reference current.
+    validated = verified_grounding(payloads, safe, shareable_edges, owner, restricted | legacy_keys)
+    for edge in previous_edges:
+        start, kind, end, category = edge
+        if category != "grounding":
+            continue
+        if ((kind in {"SUPPORTED_BY", "CONTRADICTED_BY"} and safe[start]["kind"] == "claim"
+             and safe[end]["kind"] == "evidence")
+            or (kind == "EVIDENCE_FROM" and safe[start]["kind"] == "evidence"
+                and safe[end]["kind"] == "source_revision")) and edge not in validated:
+            edges.remove(edge)
+    existing_pairs = {(s, r, t) for s, r, t, _ in edges}
+    edges.update(edge for edge in validated if edge[:3] not in existing_pairs)
+    grounding_comparison = compare_grounding_projection(safe, previous_edges, edges)
     projected_edges = [{"source_id": s, "relation": r, "target_id": t, "category": c}
                        for s, r, t, c in sorted(edges)]
     degree, incoming, outgoing, categories = Counter(), Counter(), Counter(), Counter()
@@ -289,7 +314,11 @@ def safe_graph(writes, reads):
                "isolated_count": len(collections["isolated"]), "component_count": len(components)}
     summary["isolated_node_types"] = dict(sorted(Counter(n["kind"] for n in collections["isolated"]).items()))
     summary["edge_count_kind"] = "distinct_current_projected_relations"
-    digest = sha256(json.dumps(collections, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    summary["grounding_projection"] = grounding_comparison
+    summary["semantic_isolated_business_types"] = dict(sorted(Counter(
+        n["kind"] for n in collections["semantic_isolated"] if n["kind"] in {"idea", "asset"}
+    ).items()))
+    digest = sha256(json.dumps([PROJECTION_VERSION, collections], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     return {"scope": "current_shareable_graph", "snapshot_id": digest, "summary": summary,
             "collections": collections}, payloads, structural
 

@@ -879,3 +879,22 @@ def test_admin_inventory_preserves_active_source_vector_validation(corruption):
     assert source.id in reader._raw_only_node_ids
     with pytest.raises(GraphReadNotFoundError):
         reader.fetch(source.id, owner_id=OWNER)
+
+
+def test_private_relationship_is_in_local_reference_checks_but_not_audit():
+    nodes = [_stored_node(Claim(owner_id=OWNER, id=i, text=i, confidence=0.5,
+                                 egress_policy=EgressPolicy.SHAREABLE)) for i in ("one", "two")]
+    restricted = _edge("one", "CITES", "two")
+    restricted["edge_record"]["properties"]["egress_policy"] = "local_only"
+
+    def audit(edges):
+        reader = PostgresGraphAdminReadPort(SyntheticAdminDb(nodes, edges).fetch, owner_id=OWNER)
+        surface = GraphAdminSurface(AdminComposition(reader), reader)
+        result = surface.call("audit_graph", {"collection": "edges"}, owner_id=OWNER)
+        return result, reader.inventory()[1]
+
+    public, _ = audit([])
+    with_hidden, references = audit([restricted])
+    assert with_hidden == public
+    assert references == (("one", "CITES", "two"),)
+    assert audit([_edge("one", "CITES", "two")])[0]["total"] == 1
