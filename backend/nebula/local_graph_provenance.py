@@ -239,13 +239,36 @@ class Neo4jGraphProvenanceStore:
         revisioned_kinds = {kind for kind in requested.values() if kind in {"idea", "asset"}}
         if not revisioned_kinds:
             return {identity: identity for identity in requested}
-        import json
         with self.driver.session(database=self.database) as session:
             rows = tuple(session.run(
                 self._LIFECYCLE_RECORDS,
                 owner_id=owner_id,
                 node_types=sorted(revisioned_kinds),
             ))
+        return ProvenanceLifecycleRows(rows).resolve(requested, owner_id=owner_id)
+
+    def get_brief(self, brief_id: str, *, owner_id: str) -> IdeaBriefVersion | None:
+        if owner_id != self.owner_id:
+            raise GraphProvenanceNotFound("provenance was not found")
+        from nebula.idea_brief_neo4j import Neo4jIdeaBriefStore
+        return Neo4jIdeaBriefStore(self.driver, owner_id=self.owner_id, database=self.database).get(brief_id)
+
+    def get_latest_brief(self, root_id: str, *, owner_id: str) -> IdeaBriefVersion | None:
+        if owner_id != self.owner_id:
+            raise GraphProvenanceNotFound("provenance was not found")
+        from nebula.idea_brief_neo4j import Neo4jIdeaBriefStore
+        return Neo4jIdeaBriefStore(self.driver, owner_id=self.owner_id, database=self.database).latest(root_id)
+
+
+class ProvenanceLifecycleRows:
+    """Validate the same bounded lifecycle snapshot for either storage engine."""
+
+    def __init__(self, rows: Sequence[Mapping[str, Any]]):
+        self.rows = rows
+
+    def resolve(self, requested: Mapping[str, str], *, owner_id: str) -> Mapping[str, str | None]:
+        import json
+        rows = self.rows
         if len(rows) > 1000:
             return {identity: None for identity in requested}
 
@@ -395,18 +418,6 @@ class Neo4jGraphProvenanceStore:
             else:
                 resolved[identity] = None
         return resolved
-
-    def get_brief(self, brief_id: str, *, owner_id: str) -> IdeaBriefVersion | None:
-        if owner_id != self.owner_id:
-            raise GraphProvenanceNotFound("provenance was not found")
-        from nebula.idea_brief_neo4j import Neo4jIdeaBriefStore
-        return Neo4jIdeaBriefStore(self.driver, owner_id=self.owner_id, database=self.database).get(brief_id)
-
-    def get_latest_brief(self, root_id: str, *, owner_id: str) -> IdeaBriefVersion | None:
-        if owner_id != self.owner_id:
-            raise GraphProvenanceNotFound("provenance was not found")
-        from nebula.idea_brief_neo4j import Neo4jIdeaBriefStore
-        return Neo4jIdeaBriefStore(self.driver, owner_id=self.owner_id, database=self.database).latest(root_id)
 
 
 def _identifier(value: Any, name: str) -> str:

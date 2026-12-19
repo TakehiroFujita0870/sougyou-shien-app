@@ -539,6 +539,14 @@ describe('LocalGraphSurface Facet exploration', () => {
     expect(container.textContent).toContain('有効');
     expect(container.textContent).not.toContain('PRIVATE');
 
+    for (const [kind, message] of [['missing', '現在表示できる根拠はありません。'], ['unavailable', '根拠を読み込めませんでした。']]) {
+      client.getSemanticEdgeProvenance.mockRejectedValueOnce({ kind });
+      act(() => container.querySelector('[aria-label="意味関係と根拠"] button').click());
+      await flushEffects();
+      expect(container.textContent).toContain(message);
+      expect(container.textContent).not.toContain('合成概要の確認用本文。');
+    }
+
     clickNode(container, graphHarness.props.graphData.nodes[0]);
     expect(container.querySelector('[aria-label="関連する意味関係"]')?.textContent)
       .toContain('店舗の小規模実験 → 利用する → 顧客ヒアリング記録');

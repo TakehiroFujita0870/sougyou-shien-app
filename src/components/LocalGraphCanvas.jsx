@@ -207,7 +207,9 @@ export function LocalGraphCanvas({ client, nodes, edges }) {
         setProvenance({ status: 'failed', assertion_id: selectedAssertionId });
       }
     }).catch((error) => {
-      if (active && error?.name !== 'AbortError') setProvenance({ status: 'failed', assertion_id: selectedAssertionId });
+      if (active && error?.name !== 'AbortError') {
+        setProvenance({ status: error?.kind === 'missing' ? 'missing' : 'failed', assertion_id: selectedAssertionId });
+      }
     });
     return () => {
       active = false;
@@ -339,8 +341,10 @@ export function LocalGraphCanvas({ client, nodes, edges }) {
         && <small role="status">根拠を確認中です。</small>}
       {provenance?.assertion_id === selected.assertionId && provenance.status === 'stopped'
         && <small role="status">Nebulaは停止中のため根拠を確認できません。</small>}
+      {provenance?.assertion_id === selected.assertionId && provenance.status === 'missing'
+        && <small role="status">現在表示できる根拠はありません。</small>}
       {provenance?.assertion_id === selected.assertionId && provenance.status === 'failed'
-        && <small role="alert">根拠を確認できませんでした。関係が更新された可能性があります。</small>}
+        && <small role="alert">根拠を読み込めませんでした。もう一度お試しください。</small>}
       {provenance?.assertion_id === selected.assertionId && provenance.status === 'ready' && <section aria-label="確認済みの根拠">
         {provenance.section ? <>
           <small>概要 第{provenance.section.revision}版 · 第{provenance.section.section_index + 1}観点: {provenance.section.title}</small>

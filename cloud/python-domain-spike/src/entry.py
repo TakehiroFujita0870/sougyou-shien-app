@@ -1,3 +1,4 @@
+import re
 from urllib.parse import urlsplit
 
 import database
@@ -13,8 +14,10 @@ from nebula.founder_graph_mcp import McpReadSurface
 from nebula.founder_graph_mcp_write import McpWriteSurface
 from nebula.founder_graph_neo4j_codec import json_value
 from nebula.founder_graph_read import SearchPage
+from nebula.founder_graph_postgres_provenance import read_postgres_graph_provenance
 from nebula.founder_graph_postgres_read import PostgresGraphViewStore, PostgresHomeStore
 from nebula.founder_graph_postgres_status import PostgresStatusStore
+from nebula.local_graph_provenance import GraphProvenanceNotFound
 from nebula.local_graph_view import read_local_graph
 from nebula.local_home import read_local_home
 from nebula.local_overview import read_local_overview
@@ -196,6 +199,9 @@ class Default(WorkerEntrypoint):
             return Response.json({"code": "method_not_allowed"}, status=405)
         if path == "/health":
             return await self._health()
+        provenance = re.fullmatch(r"/graph/semantic-edges/([A-Za-z0-9_-]{1,200})/provenance", path)
+        if provenance:
+            return await self._read_projection(path, assertion_id=provenance.group(1))
         if path in {"/home", "/graph", "/overview", "/graph-processing", "/deleted-records"}:
             return await self._read_projection(path)
         if path not in {"/", "/spike"}:
@@ -263,7 +269,7 @@ class Default(WorkerEntrypoint):
         except Exception:
             return Response.json({"code": "unavailable"}, status=503)
 
-    async def _read_projection(self, path):
+    async def _read_projection(self, path, *, assertion_id=None):
         try:
             async with database.cursor_transaction(self.env, write=False) as cursor:
                 def fetch_rows(sql, params):
@@ -273,7 +279,11 @@ class Default(WorkerEntrypoint):
                     columns = [column[0] for column in cursor.description]
                     return tuple(dict(zip(columns, row)) for row in cursor.fetchall())
 
-                if path == "/home":
+                if assertion_id is not None:
+                    projection = read_postgres_graph_provenance(
+                        fetch_rows, owner_id=OWNER_ID, assertion_id=assertion_id,
+                    )
+                elif path == "/home":
                     projection = read_local_home(PostgresHomeStore(fetch_rows), owner_id=OWNER_ID)
                 elif path == "/graph":
                     store = _BrowserGraphStore(fetch_rows, cursor)
@@ -288,6 +298,8 @@ class Default(WorkerEntrypoint):
                     projection = read_local_deleted_records(PostgresHomeStore(fetch_rows), owner_id=OWNER_ID)
                 if not isinstance(projection, dict) or projection.get("status") not in {"ready", "empty"}:
                     raise database.DatabaseUnavailable()
-            return Response.json(projection)
+            return Response.json(projection, headers={"cache-control": "no-store"})
+        except GraphProvenanceNotFound:
+            return Response.json({"code": "not_found"}, status=404, headers={"cache-control": "no-store"})
         except Exception:
             return Response.json({"code": "unavailable"}, status=503)

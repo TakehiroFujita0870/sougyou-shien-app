@@ -10,7 +10,7 @@ const statusSource = readFileSync(new URL('../../backend/nebula/founder_graph_po
 const mcpSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_mcp_read.py', import.meta.url), 'utf8');
 const briefSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_brief_read.py', import.meta.url), 'utf8');
 const backupSource = readFileSync(new URL('../../backend/nebula/founder_graph_postgres_backup.py', import.meta.url), 'utf8');
-const wanted = new Set(['_HOME', '_BRIEFS', '_GRAPH_NODES', '_GRAPH_EDGES', '_CITATIONS', '_FACET_NODES', 'OVERVIEW_SQL', 'JOB_COUNTS_SQL', '_FETCH_FAMILY', '_FETCH_MANY_TARGETS', '_BRIEF_HISTORY', 'EXPORT_SQL']);
+const wanted = new Set(['_HOME', '_BRIEFS', '_GRAPH_NODES', '_GRAPH_EDGES', '_CITATIONS', '_FACET_NODES', 'OVERVIEW_SQL', 'JOB_COUNTS_SQL', '_FETCH_FAMILY', '_FETCH_MANY_TARGETS', '_BRIEF_ROOT', '_BRIEF_HISTORY', 'EXPORT_SQL']);
 const queries = new Map([...(source + '\n' + statusSource + '\n' + mcpSource + '\n' + briefSource + '\n' + backupSource).matchAll(/^([_A-Z]+)\s*=\s*"""([\s\S]*?)"""/gm)]
   .map(([, name, sql]) => [name, sql]));
 let started = false;
@@ -64,6 +64,7 @@ try {
     node_ids: 'ARRAY[]::text[]',
     target_limit: '2',
     root_id: "'synthetic-brief-root'",
+    brief_id: "'synthetic-brief-version'",
     max_depth: '128',
     row_limit: '1001',
   };
@@ -173,6 +174,12 @@ try {
   const foreignQuery = briefQuery('other-owner', 'sql-brief-root-a');
   const overflowBriefQuery = briefQuery('owner-mvp', 'sql-brief-overflow-root');
   const homeBriefQuery = queries.get('_BRIEFS').replaceAll('%(owner_id)s', "'owner-mvp'");
+  const lookupRoot = (id) => queries.get('_BRIEF_ROOT')
+    .replaceAll('%(owner_id)s', "'owner-mvp'").replaceAll('%(brief_id)s', `'${id}'`);
+  if (readRows(`SET ROLE nebula_graph_reader; SELECT root_id FROM (${lookupRoot('sql-brief-a-v2')}) AS b`).join(',') !== 'sql-brief-root-a'
+      || readRows(`SET ROLE nebula_graph_reader; ${lookupRoot('sql-brief-foreign-v1')}`).length) {
+    throw new Error('owner-scoped provenance lookup did not isolate the report lineage');
+  }
   sql(`SET ROLE nebula_graph_reader; DO $contract$ BEGIN
     IF (SELECT count(*) FROM (${rootAQuery}) AS brief_rows) <> 2
       OR (SELECT max(revision) FROM (${rootAQuery}) AS brief_rows) <> 2 THEN

@@ -444,6 +444,14 @@ describe('Local dashboard client', () => {
     expect(await stoppedClient.getSemanticEdgeProvenance('legacy-1')).toMatchObject({ status: 'stopped' });
   });
 
+  it('distinguishes unavailable provenance from a server failure without returning server details', async () => {
+    const client = createLocalDashboardClient({ location: localLocation, fetchImpl: vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 'not_found' }, 404))
+      .mockResolvedValueOnce(jsonResponse({ code: 'unavailable' }, 503)) });
+    await expect(client.getSemanticEdgeProvenance('ra')).rejects.toMatchObject({ kind: 'missing' });
+    await expect(client.getSemanticEdgeProvenance('ra')).rejects.toMatchObject({ kind: 'unavailable' });
+  });
+
   it('rejects malformed or cross-assertion provenance and aborts on request cancellation', async () => {
     for (const change of [
       { assertion_id: 'other-edge' },
