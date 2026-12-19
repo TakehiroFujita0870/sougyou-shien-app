@@ -205,7 +205,7 @@ create view operation_payloads with (security_invoker=true) as
   select r.owner_id,r.id,'research_run',jsonb_build_object('campaign_id',r.campaign_id,'model_snapshot',r.model_snapshot,
     'input_snapshot',r.input_snapshot,'results',r.results,'sources',r.sources,'failures',r.failures,
     'transport_retries',r.transport_retries,'authorization_snapshot_id',r.authorization_snapshot_id,
-    'authorization_revision',r.authorization_revision,'parent_run_id',r.parent_run_id,
+    'authorization_revision',r.authorization_revision,'parent_run_id',r.parent_run_id,'supersedes_id',r.supersedes_id,
     'started_at',coalesce(r.started_at_text,r.started_at::text),
     'finished_at',coalesce(r.finished_at_text,r.finished_at::text),'evidence_ids',
     coalesce((select jsonb_agg(e.evidence_id order by e.position) from run_evidence e

@@ -8,6 +8,7 @@ insert into report_sections(owner_id,report_id,section_no)
   select 'owner-mvp','report-r4',n from generate_series(0,7) n;
 insert into record_versions(owner_id,id,kind,family_id,status,created_at)
 values ('owner-mvp','campaign-r4','research_campaign','campaign-r4','approved',now()),
+       ('owner-mvp','run-prev-r4','research_run','run-prev-r4','pending',now()),
        ('owner-mvp','run-r4','research_run','run-r4','pending',now()),
        ('owner-mvp','decision-r4','decision','decision-r4','active',now());
 select nebula_graph.load_operations($batch$[
@@ -19,10 +20,15 @@ select nebula_graph.load_operations($batch$[
         "status":"approved","authorized":true,"expires_at":"2030-01-02T00:00:00.020000+09:00",
         "approved_at":"2030-01-01T00:00:00.020000+09:00","authorization_snapshot_id":"auth-r4",
         "authorization_revision":1,"aggregate_revision":1,"_internal_transition":false}},
+  {"owner_id":"owner-mvp","id":"run-prev-r4","kind":"research_run",
+   "p":{"id":"run-prev-r4","owner_id":"owner-mvp","node_type":"research_run"},
+   "v":{"id":"run-prev-r4","owner_id":"owner-mvp","campaign_id":"campaign-r4",
+        "model_snapshot":"synthetic","input_snapshot":{},"results":{},"sources":[],
+        "evidence_ids":[],"failures":[],"status":"pending","started_at":"2030-01-01T00:00:00.020000Z"}},
   {"owner_id":"owner-mvp","id":"run-r4","kind":"research_run",
    "p":{"id":"run-r4","owner_id":"owner-mvp","node_type":"research_run"},
    "v":{"id":"run-r4","owner_id":"owner-mvp","campaign_id":"campaign-r4",
-        "model_snapshot":"synthetic","input_snapshot":{},"results":{},"sources":[],
+        "supersedes_id":"run-prev-r4","model_snapshot":"synthetic","input_snapshot":{},"results":{},"sources":[],
         "evidence_ids":[],"failures":[],"status":"pending","started_at":"2030-01-01T00:00:00.020000Z"}},
   {"owner_id":"owner-mvp","id":"decision-r4","kind":"decision",
    "p":{"id":"decision-r4","owner_id":"owner-mvp","node_type":"decision"},
@@ -54,6 +60,7 @@ select nebula_graph.load_operations($batch$[
 set constraints all immediate;
 do $$ begin
   if (select body->>'purpose' from operation_payloads where id='campaign-r4') <> '合成'
+    or (select body->>'supersedes_id' from operation_payloads where id='run-r4') is distinct from 'run-prev-r4'
     or (select body->>'model_snapshot' from operation_payloads where id='run-r4') <> 'synthetic'
     or (select body->>'text' from operation_payloads where id='decision-r4') <> '合成判断'
     or (select p->>'target_id' from operation_properties where id='audit-r4') <> 'missing'
