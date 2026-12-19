@@ -88,6 +88,20 @@ def competing_update(connect, db):
     assert cur.fetchone()[0] == "idea-0"
 
 
+def migration_contract():
+    # A second empty cluster includes the real v1 roles and the v1 intake tables.
+    # The first cluster tests sealed table privileges without legacy grants.
+    with isolated_postgres() as connect, connect() as db:
+        cur = db.cursor()
+        cur.execute("create role anon; create role authenticated; create role service_role bypassrls;")
+        for name in ("store", "reader", "runtime", "aggregate", "runtime-integrity"):
+            cur.execute((SCHEMAS.parent / f"graph-{name}.sql").read_text(encoding="utf-8"))
+        for path in sorted(SCHEMAS.glob("[0-9]*.sql")):
+            cur.execute(path.read_text(encoding="utf-8"))
+        for path in sorted((SCHEMAS / "integration").glob("*.sql")):
+            cur.execute(path.read_text(encoding="utf-8"))
+
+
 def main():
     with isolated_postgres() as connect, connect() as db:
         cur = db.cursor()
@@ -101,7 +115,8 @@ def main():
         for path in sorted((SCHEMAS / "tests").glob("*.sql")):
             cur.execute(path.read_text(encoding="utf-8"))
         competing_update(connect, db)
-        print("PostgreSQL 17 relational checks passed")
+    migration_contract()
+    print("PostgreSQL 17 relational checks passed")
 
 
 if __name__ == "__main__":

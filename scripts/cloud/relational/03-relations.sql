@@ -17,7 +17,7 @@ create table nebula_graph.relations (
   report_id text, report_revision integer check(report_revision>=1),
   section_no integer check(section_no between 0 and 7),
   quote_start integer, quote_end integer,
-  confidence double precision check(confidence between 0 and 1),
+  confidence numeric check(confidence between 0 and 1),
   valid_from timestamptz not null, expires_at timestamptz,
   primary key(owner_id,id),
   foreign key(owner_id,kind,id) references record_versions(owner_id,kind,id),

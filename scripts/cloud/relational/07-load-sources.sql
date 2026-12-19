@@ -68,7 +68,7 @@ begin
           coalesce(nullif(x->>'text',''),x->>'content_locator'),coalesce(x->>'text','')='');
       when 'claim' then
         insert into claims(owner_id,id,text,claim_type,classification,confidence,legacy_evidence_ids)
-        values(n.owner_id,n.id,x->>'text',x->>'claim_type',x->>'classification',(x->>'confidence')::float8,
+        values(n.owner_id,n.id,x->>'text',x->>'claim_type',x->>'classification',(x->>'confidence')::numeric,
           case when jsonb_typeof(x->'evidence_ids')='array'
             then array(select jsonb_array_elements_text(x->'evidence_ids')) end);
       when 'evidence' then
@@ -79,7 +79,7 @@ begin
         values(n.owner_id,n.id,x->>'claim_id',x->>'source_revision_id',
           case when quoted then chunk end,x->>'material_id',case when not quoted then chunk end,
           nullif(x->>'excerpt',''),(x->>'char_start')::integer,(x->>'char_end')::integer,
-          x->>'content_hash',x->>'locator',x->>'polarity',(x->>'confidence')::float8);
+          x->>'content_hash',x->>'locator',x->>'polarity',(x->>'confidence')::numeric);
       when 'facet' then
         insert into facets(owner_id,id,namespace,value,normalized_value)
         values(n.owner_id,n.id,x->>'namespace',x->>'value',x->>'normalized_value');

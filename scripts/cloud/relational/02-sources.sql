@@ -41,7 +41,7 @@ create table nebula_graph.claims (
   text text not null check(btrim(text)<>''),
   claim_type text not null check(claim_type in ('fact','ai_inference','unconfirmed','owner_decision')),
   classification text check(classification=claim_type),
-  confidence double precision not null check(confidence between 0 and 1),
+  confidence numeric not null check(confidence between 0 and 1),
   legacy_evidence_ids text[],
   primary key(owner_id,id),
   foreign key(owner_id,kind,id) references record_versions(owner_id,kind,id)
@@ -53,7 +53,7 @@ create table nebula_graph.evidence (
   material_id text, legacy_chunk_id text, legacy_excerpt text,
   start_pos integer, end_pos integer, content_hash text, locator text,
   polarity text not null check(polarity in ('supports','contradicts','neutral')),
-  confidence double precision not null check(confidence between 0 and 1),
+  confidence numeric not null check(confidence between 0 and 1),
   primary key(owner_id,id),
   foreign key(owner_id,kind,id) references record_versions(owner_id,kind,id),
   foreign key(owner_id,claim_id) references claims(owner_id,id),
