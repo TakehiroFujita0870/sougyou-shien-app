@@ -145,6 +145,9 @@ export function createLocalDashboardClient({
     } catch {
       throw new LocalDashboardClientError(response.status === 503 ? 'unavailable' : 'error');
     }
+    if (response.status === 404 && payload?.code === 'not_found' && path.startsWith('/api/graph/semantic-edges/')) {
+      throw new LocalDashboardClientError('missing');
+    }
     if (!response.ok) throw new LocalDashboardClientError(response.status === 409 ? 'conflict' : response.status === 503 ? 'unavailable' : 'error');
     return requiredObject(payload);
   }

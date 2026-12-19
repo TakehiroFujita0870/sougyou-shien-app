@@ -24,6 +24,8 @@ _BRIEFS = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'idea_lineage_root_i
  ORDER BY root_id,revision DESC LIMIT 501"""
 _GRAPH_NODES = """SELECT p->>'id' id,p->>'owner_id' owner_id,p->>'node_type' node_type,
  p->>'status' status,p->>'payload_json' payload_json,
+ CASE WHEN p->>'revision' ~ '^[0-9]{1,9}$' THEN (p->>'revision')::integer END revision,
+ p->>'supersedes_id' supersedes_id,p->>'egress_policy' egress_policy,
  (EXISTS(SELECT 1 FROM nebula_graph.read_relationships r JOIN nebula_graph.read_nodes s ON s.element_id=r.source_element_id
    WHERE r.target_element_id=n.element_id AND r.record->>'type'='SUPERSEDES'
    AND s.record->'properties'->>'owner_id'=%(owner_id)s

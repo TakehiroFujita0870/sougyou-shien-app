@@ -45,6 +45,7 @@ function makeRoutes(writeResponse, nebulaMcpMode) {
     "/health": { status: "ok", database: "running", api: "running" },
     "/home": { status: "empty", ideas: [], assets: [] },
     "/graph": { status: "empty", nodes: [], edges: [], truncated: false },
+    "/graph/semantic-edges/relation-assertion_ab/provenance": { status: "ready", assertion_id: "relation-assertion_ab", section: null, evidence: [] },
     "/overview": { status: "empty", count_basis: "stored_active_records", counts: {}, recent: [] },
     "/graph-processing": { status: "ready", counts: { pending: 2, leased: 0, succeeded: 3, failed: 1, superseded: 0 } },
     "/deleted-records": { status: "empty", records: [] },
@@ -183,6 +184,28 @@ test("status, home and graph read only their fixed private service routes", asyn
     assert.equal((await routes.fetch(request(`/api${path}`, { method: "POST", headers }))).status, 405);
   }
   assert.ok(calls.every((item) => item.url.search === "" && !item.headers.some(([name]) => name === "cookie" || name === "authorization")));
+});
+
+test("only the signed-in browser may read a single relationship's provenance", async () => {
+  const { routes, calls, kv } = makeRoutes();
+  const path = "/api/graph/semantic-edges/relation-assertion_ab/provenance";
+  const headers = { cookie: await addSession(kv) };
+  assert.equal((await routes.fetch(request(path))).status, 401);
+  assert.equal((await routes.fetch(request(path, { method: "POST", headers }))).status, 405);
+  for (const id of ["", "a%2Fb", "a%3Fb", "a.b", "a".repeat(201)]) {
+    assert.notEqual((await routes.fetch(request(path.replace("relation-assertion_ab", id), { headers }))).status, 200);
+  }
+  assert.equal(calls.length, 0);
+  const result = await routes.fetch(request(path + "?owner_id=other", { headers }));
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get("cache-control"), "no-store");
+  assert.equal((await result.json()).assertion_id, "relation-assertion_ab");
+  assert.equal(calls[0].url.pathname, path.slice(4));
+  assert.equal(calls[0].url.search, "");
+  assert.deepEqual(calls[0].headers, [["accept", "application/json"]]);
+  const missing = await routes.fetch(request(path.replace("relation-assertion_ab", "stale"), { headers }));
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { code: "not_found" });
 });
 
 test("founder Graph status reports cloud ChatGPT availability without requiring a PC tunnel", async () => {

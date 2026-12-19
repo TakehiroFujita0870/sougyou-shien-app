@@ -27,6 +27,13 @@ from .idea_brief import SECTION_TITLES
 from .idea_brief_read_projection import project_idea_brief_for_read
 
 
+_BRIEF_ROOT = """
+SELECT p->>'idea_lineage_root_id' AS root_id, p->>'egress_policy' AS egress_policy
+FROM nebula_graph.read_nodes n CROSS JOIN LATERAL (SELECT n.record->'properties' p) x
+WHERE p->>'owner_id' = %(owner_id)s AND p->>'id' = %(brief_id)s
+  AND (n.record->'labels') ? 'IdeaBriefVersion'
+LIMIT 2
+"""
 _BRIEF_HISTORY = """
 SELECT props.p->>'id' AS id, props.p->>'owner_id' AS owner_id, props.p->>'node_type' AS node_type,
        CASE WHEN props.p->>'revision' ~ '^[0-9]{1,9}$' THEN (props.p->>'revision')::integer END AS revision,
@@ -149,6 +156,20 @@ class PostgresGraphBriefReadService:
             except (GraphReadError, KeyError, TypeError, ValueError):
                 raise GraphReadNotFoundError(_NOT_FOUND) from None
         return ideas
+
+    def current_for_provenance(self, brief_id: str, *, owner_id: str):
+        """Resolve an exact reference only if it is still its lineage's latest version."""
+        if owner_id != self._owner_id:
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        roots = tuple(self._fetch_rows(_BRIEF_ROOT, {"owner_id": owner_id, "brief_id": brief_id}))
+        root_id = roots[0].get("root_id") if len(roots) == 1 else None
+        # Legacy Briefs only have this policy in their canonical payload.
+        if not isinstance(root_id, str) or not root_id.strip() or roots[0].get("egress_policy") not in (None, "shareable"):
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        history = self._read_brief_history(owner_id, root_id)
+        if not history or history[-1].id != brief_id or history[-1].egress_policy != EgressPolicy.SHAREABLE.value:
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        return history[-1]
 
     def _read_brief_history(self, owner: str, root_id: str):
         try:

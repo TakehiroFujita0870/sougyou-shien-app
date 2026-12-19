@@ -318,20 +318,26 @@ describe('LocalGraphSurface Facet exploration', () => {
   });
 
   it('fits only the settled initial layout, then preserves user zoom and dragged positions', async () => {
+    graphHarness.release();
     const client = { getGraph: vi.fn().mockResolvedValue({
       status: 'ready', nodes: [{ id: 'a', kind: 'idea', label: '案' }, { id: 'b', kind: 'asset', label: '経験' }], edges: [],
     }) };
     const container = await mountGraphSurface(client);
     expect(graphHarness.props.cooldownTicks).toBe(0);
     expect(container.querySelector('.mock-force-graph').parentElement.style.visibility).toBe('hidden');
+    expect(container.querySelector('.local-graph__frame [role="status"]')?.textContent).toContain('グラフを読み込んでいます');
+    expect(container.querySelector('.local-graph__canvas').getAttribute('aria-busy')).toBe('true');
     act(() => graphHarness.props.onEngineStop());
     expect(graphHarness.graph.centerAt).not.toHaveBeenCalled();
+    expect(container.querySelector('.local-graph__frame [role="status"]')).not.toBeNull();
     Object.assign(graphHarness.props.graphData.nodes[0], { x: -150, y: -150 });
     Object.assign(graphHarness.props.graphData.nodes[1], { x: 150, y: 150 });
     act(() => graphHarness.props.onEngineStop());
     expect(graphHarness.graph.centerAt).toHaveBeenCalledExactlyOnceWith(0, 0, 0);
     expect(graphHarness.graph.zoom.mock.calls.at(-1)[0]).toBeGreaterThan(0.9);
     expect(container.querySelector('.mock-force-graph').parentElement.style.visibility).toBe('visible');
+    expect(container.querySelector('.local-graph__frame [role="status"]')).toBeNull();
+    expect(container.querySelector('.local-graph__canvas').getAttribute('aria-busy')).toBe('false');
     graphHarness.graph.zoom(2.5);
     graphHarness.graph.zoom.mockClear();
     graphHarness.graph.centerAt.mockClear();
@@ -538,6 +544,14 @@ describe('LocalGraphSurface Facet exploration', () => {
     expect(container.textContent).toContain('支持');
     expect(container.textContent).toContain('有効');
     expect(container.textContent).not.toContain('PRIVATE');
+
+    for (const [kind, message] of [['missing', '現在表示できる根拠はありません。'], ['unavailable', '根拠を読み込めませんでした。']]) {
+      client.getSemanticEdgeProvenance.mockRejectedValueOnce({ kind });
+      act(() => container.querySelector('[aria-label="意味関係と根拠"] button').click());
+      await flushEffects();
+      expect(container.textContent).toContain(message);
+      expect(container.textContent).not.toContain('合成概要の確認用本文。');
+    }
 
     clickNode(container, graphHarness.props.graphData.nodes[0]);
     expect(container.querySelector('[aria-label="関連する意味関係"]')?.textContent)

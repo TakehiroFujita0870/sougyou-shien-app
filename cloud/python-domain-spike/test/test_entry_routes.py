@@ -306,6 +306,36 @@ class EntrypointRouteTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status, 503)
             self.assertEqual(response.body, {"code": "unavailable"})
 
+    async def test_provenance_reads_one_current_owner_edge_without_exposing_errors(self):
+        worker = entry.Default(env=object())
+        path = "/graph/semantic-edges/relation-assertion_ab/provenance"
+        calls = []
+
+        @asynccontextmanager
+        async def transaction(_env, *, write=False):
+            calls.append(write)
+            yield object()
+
+        for invalid in ("a%2Fb", "a.b", "a" * 201):
+            result = await worker.fetch(FakeRequest("GET", path.replace("relation-assertion_ab", invalid)))
+            self.assertEqual(result.status, 404)
+        self.assertEqual((await worker.fetch(FakeRequest("POST", path))).status, 405)
+        with (
+            patch.object(entry.database, "cursor_transaction", transaction),
+            patch.object(entry, "read_postgres_graph_provenance") as project,
+        ):
+            project.return_value = {"status": "ready", "assertion_id": "relation-assertion_ab", "section": None, "evidence": []}
+            result = await worker.fetch(FakeRequest("GET", path + "?owner_id=other"))
+            self.assertEqual(result.body, project.return_value)
+            self.assertEqual(project.call_args.kwargs, {"assertion_id": "relation-assertion_ab", "owner_id": entry.OWNER_ID})
+            self.assertEqual(result.headers.get("cache-control"), "no-store")
+            for error, code, status in [(entry.GraphProvenanceNotFound("private"), "not_found", 404),
+                                        (RuntimeError("private"), "unavailable", 503)]:
+                project.side_effect = error
+                result = await worker.fetch(FakeRequest("GET", path))
+                self.assertEqual((result.body, result.status), ({"code": code}, status))
+        self.assertEqual(calls, [False, False, False])
+
     async def test_health_only_reports_live_select_success(self):
         worker = entry.Default(env=object())
 

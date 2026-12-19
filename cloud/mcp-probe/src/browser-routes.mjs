@@ -132,10 +132,11 @@ export function createBrowserRoutes(env, { now = Date.now, cryptoImpl = globalTh
     return new Response(null, { status: 302, headers });
   }
 
-  async function readDomain(path) {
+  async function readDomain(path, { allowMissing = false } = {}) {
     let response;
     try { response = await env.DOMAIN_API.fetch(new Request(`https://nebula-domain-api${path}`, { headers: { accept: "application/json" } })); }
     catch { throw new BrowserAuthError("domain_api_unavailable", 503); }
+    if (allowMissing && response.status === 404) throw new BrowserAuthError("not_found", 404);
     if (!response.ok) throw new BrowserAuthError("domain_api_unavailable", 503);
     try { return await response.json(); } catch { throw new BrowserAuthError("domain_api_unavailable", 503); }
   }
@@ -203,9 +204,10 @@ export function createBrowserRoutes(env, { now = Date.now, cryptoImpl = globalTh
         capabilities: { service_control: false, pc_tunnel_required: false },
       });
     }
-    if (["/api/home", "/api/graph", "/api/overview", "/api/graph-processing", "/api/deleted-records"].includes(path)) {
+    const provenance = /^\/api\/graph\/semantic-edges\/[A-Za-z0-9_-]{1,200}\/provenance$/.test(path);
+    if (provenance || ["/api/home", "/api/graph", "/api/overview", "/api/graph-processing", "/api/deleted-records"].includes(path)) {
       if (request.method !== "GET") return json({ code: "method_not_allowed" }, 405);
-      return json(await readDomain(path.slice("/api".length)));
+      return json(await readDomain(path.slice("/api".length), { allowMissing: provenance }));
     }
     if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method.toUpperCase())) auth.assertMutation(request, session);
     const editAsset = /^\/api\/assets\/[^/]+$/.test(path);
@@ -278,6 +280,7 @@ function htmlResponse(html, status) {
 
 function errorResponse(error) {
   const status = error instanceof BrowserAuthError ? error.status : 500;
+  if (status === 404) return json({ code: "not_found" }, 404);
   const code = status === 401 ? "unauthorized" : status === 403 ? "forbidden" : status === 503 ? "unavailable" : "internal_error";
   return json({ code }, status);
 }

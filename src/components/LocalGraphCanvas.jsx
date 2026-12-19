@@ -207,7 +207,9 @@ export function LocalGraphCanvas({ client, nodes, edges }) {
         setProvenance({ status: 'failed', assertion_id: selectedAssertionId });
       }
     }).catch((error) => {
-      if (active && error?.name !== 'AbortError') setProvenance({ status: 'failed', assertion_id: selectedAssertionId });
+      if (active && error?.name !== 'AbortError') {
+        setProvenance({ status: error?.kind === 'missing' ? 'missing' : 'failed', assertion_id: selectedAssertionId });
+      }
     });
     return () => {
       active = false;
@@ -279,7 +281,9 @@ export function LocalGraphCanvas({ client, nodes, edges }) {
     if (box) context.fillRect(box.left, box.top, box.right - box.left, box.bottom - box.top);
   };
   return <div className="local-graph__frame">
-    <div ref={container} className="local-graph__canvas" role="img" aria-label={`平面の知識グラフ。${nodes.length}個の点と${edges.length}本のつながり。ドラッグで移動し、スクロールで拡大縮小できます。`}
+    {!layoutReady && !renderError && <p className="local-graph__notice" role="status">グラフを読み込んでいます。</p>}
+    {renderError && <p className="local-graph__notice" role="alert">グラフを表示できませんでした。画面を再読み込みしてください。</p>}
+    <div ref={container} className="local-graph__canvas" role="img" aria-busy={!layoutReady && !renderError} aria-hidden={!layoutReady} aria-label={`平面の知識グラフ。${nodes.length}個の点と${edges.length}本のつながり。ドラッグで移動し、スクロールで拡大縮小できます。`}
       onPointerDownCapture={pointerDown} onPointerMoveCapture={pointerMove} onPointerUpCapture={pointerUp}
       onPointerCancelCapture={() => { pointerPress.current = null; }} onPointerLeave={() => { pointerPress.current = null; }}>
       {Graph2D && <div style={{ visibility: layoutReady ? 'visible' : 'hidden' }}><Graph2D
@@ -315,7 +319,6 @@ export function LocalGraphCanvas({ client, nodes, edges }) {
         onBackgroundClick={() => {}}
       /></div>}
     </div>
-    {renderError && <p role="alert">平面グラフを表示できませんでした。画面を再読み込みしてください。</p>}
     {selected?.type === 'node' && <aside className="local-graph__selected" aria-label="選択した記録">
       <span>{nodeKindLabel(selected.kind)}</span><strong>{selected.label}</strong>
       {selectedNodeRelations.length > 0 && <section className="local-graph__selected-relations" aria-label="関連する意味関係">
@@ -339,8 +342,10 @@ export function LocalGraphCanvas({ client, nodes, edges }) {
         && <small role="status">根拠を確認中です。</small>}
       {provenance?.assertion_id === selected.assertionId && provenance.status === 'stopped'
         && <small role="status">Nebulaは停止中のため根拠を確認できません。</small>}
+      {provenance?.assertion_id === selected.assertionId && provenance.status === 'missing'
+        && <small role="status">現在表示できる根拠はありません。</small>}
       {provenance?.assertion_id === selected.assertionId && provenance.status === 'failed'
-        && <small role="alert">根拠を確認できませんでした。関係が更新された可能性があります。</small>}
+        && <small role="alert">根拠を読み込めませんでした。もう一度お試しください。</small>}
       {provenance?.assertion_id === selected.assertionId && provenance.status === 'ready' && <section aria-label="確認済みの根拠">
         {provenance.section ? <>
           <small>概要 第{provenance.section.revision}版 · 第{provenance.section.section_index + 1}観点: {provenance.section.title}</small>
