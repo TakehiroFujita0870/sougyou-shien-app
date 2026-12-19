@@ -2,6 +2,7 @@
 from urllib.parse import urlsplit
 
 import database
+from index_runtime import index_committed_record
 from asset_routes import (
     InvalidRequest, MAX_UI_BODY_BYTES, RouteResponse, _bounded_identifier,
     _json_body, _owner_allowed, _safe_error, _strict_string, _ui_receipt, request_method,
@@ -64,6 +65,8 @@ async def route_idea_request(request, env):
                 command = writer.archive_idea if action == "archive" else writer.restore_idea
                 receipt = command(idea_id, **arguments)
             body = _ui_receipt(receipt)
+        if action != "archive":
+            await index_committed_record(env, receipt)
         return RouteResponse(body)
     except Exception as error:
         return _safe_error(error)

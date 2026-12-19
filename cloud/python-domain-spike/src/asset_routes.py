@@ -8,6 +8,7 @@ from typing import Any, Mapping
 from urllib.parse import unquote, urlsplit
 
 import database
+from index_runtime import index_committed_record
 from nebula.founder_graph import AssetHomeCategory
 from nebula.founder_graph_errors import DomainValidationError
 from nebula.founder_graph_mcp_write import McpWriteError, McpWriteSurface
@@ -298,6 +299,7 @@ async def _edit_asset(request: Any, env: Any, asset_id: str) -> RouteResponse:
             writer = LocalAssetWriter(PostgresAssetWriteService(cursor, database.OWNER_ID))
             receipt = writer.save(asset_id, **payload)
             body = _ui_receipt(receipt)
+        await index_committed_record(env, receipt)
         return RouteResponse(body)
     except Exception as error:
         return _safe_error(error)
@@ -316,6 +318,8 @@ async def _lifecycle(request: Any, env: Any, asset_id: str, action: str) -> Rout
             command = {"archive": writer.archive_asset, "restore": writer.restore_asset}[action]
             receipt = command(asset_id, **payload)
             body = _ui_receipt(receipt)
+        if action != "archive":
+            await index_committed_record(env, receipt)
         return RouteResponse(body)
     except Exception as error:
         return _safe_error(error)
