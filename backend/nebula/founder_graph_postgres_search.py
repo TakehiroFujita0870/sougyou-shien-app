@@ -73,6 +73,7 @@ select * from nebula_graph.search_candidates(
 order by score desc, node_id
 limit %(seed_limit)s
 """
+_EXACT_TITLE_JOIN = "join nebula_graph.read_nodes current on current.element_id = d.element_id"
 _EXACT_TITLE_CANDIDATES = """
 with lexical_candidates as materialized (
   select d.owner_id, d.element_id, d.node_id, d.node_type, d.search_text,
@@ -100,7 +101,7 @@ with lexical_candidates as materialized (
            else '{}'::jsonb
          end as payload
   from lexical_candidates d
-  join nebula_graph.read_nodes current on current.element_id = d.element_id
+  """ + _EXACT_TITLE_JOIN + """
 )
 select node.owner_id, node.element_id, node.node_id, node.node_type, node.search_text,
        node.document_hash, node.egress_policy, node.is_current, node.deleted, node.model_id,

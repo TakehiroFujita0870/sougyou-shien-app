@@ -7,7 +7,9 @@ from nebula.founder_graph import EgressPolicy, Idea, Source, SourceRevision
 from nebula.founder_graph_postgres_capture_write import PostgresCaptureWriteService
 from nebula.founder_graph_postgres_relational import RelationalCursor
 from nebula.founder_graph_postgres_index import PostgresGraphIndexPort, _INDEX_NODE_IDENTITY
-from nebula.founder_graph_postgres_search import PostgresGraphSearchPort, public_search_text, _SEARCH_CANDIDATES
+from nebula.founder_graph_postgres_search import (
+    PostgresGraphSearchPort, public_search_text, _EXACT_TITLE_CANDIDATES, _SEARCH_CANDIDATES,
+)
 
 
 def check(connect, *, restore):
@@ -90,6 +92,10 @@ def check(connect, *, restore):
 
         transaction("nebula_graph_writer", populate_index)
 
+        def exact_rows(fetch, case, **override):
+            params = dict(owner_id=owner, title=case["text"][:80], query=case["text"][:80], candidate_limit=51)
+            return fetch(_EXACT_TITLE_CANDIDATES, params | override)
+
         def retired():
             from nebula.founder_graph_postgres_relational_backup import export_snapshot
             fetch = fetcher(True)
@@ -101,6 +107,12 @@ def check(connect, *, restore):
                 assert any(hit["node_id"] == key and hit["semantic_rank"] == 1 for hit in hits)
                 assert case["text"] in signature(port, key)[0][key]
                 assert all(hit["node_id"] != private for hit in hits)
+            case = cases[0]
+            matched = exact_rows(fetch, case)
+            assert len(matched) == 1 and matched[0]["node_id"] == ids[case["id"]][0]
+            assert not exact_rows(fetch, case, owner_id="other")
+            assert not exact_rows(fetch, case, title="別の題名")
+            assert not exact_rows(fetch, case, title="非共有の合成資料。日本酒の秘密の記録。", query="非共有")
             frames = export_snapshot(fetch, owner_id=owner)
             parse = runpy.run_path(str(Path(__file__).parents[2] / "restore-relational.py"))["parse_snapshot"]
             _, counts = parse(frames.splitlines())
@@ -119,6 +131,7 @@ def check(connect, *, restore):
                 params = dict(owner_id=owner, query=case["query"], embedding=json.dumps(vector(i)), seed_limit=50)
                 hits = new_fetch(_SEARCH_CANDIDATES, params)
                 assert hits and hits == legacy_fetch(_SEARCH_CANDIDATES, params)
+                assert exact_rows(legacy_fetch, case) == exact_rows(new_fetch, case)
                 assert any(hit["node_id"] == idea_id and hit["semantic_rank"] == 1 for hit in hits)
                 assert all(hit["node_id"] != private for hit in hits)
                 # Querying both the Idea and Source covers identity and neighborhood
