@@ -136,11 +136,19 @@ set search_path=pg_catalog,nebula_graph,pg_temp as $$
 begin
   if tg_table_name='run_evidence' then
     if not exists (select from research_runs r where (r.owner_id,r.id)=(new.owner_id,new.run_id)
-                   and r.xmin=pg_current_xact_id()::xid)
+                   and (r.xmin=pg_current_xact_id()::xid or exists (
+            -- The application writes under SAVEPOINT. Its subtransaction has a separate xmin.
+            select from pg_catalog.pg_locks l where l.pid=pg_backend_pid()
+              and l.locktype='transactionid' and l.mode='ExclusiveLock' and l.granted
+              and l.transactionid=r.xmin)))
     then raise check_violation using message='run references must be inserted with the run'; end if;
   else
     if not exists (select from decisions d where (d.owner_id,d.id)=(new.owner_id,new.decision_id)
-                   and d.xmin=pg_current_xact_id()::xid)
+                   and (d.xmin=pg_current_xact_id()::xid or exists (
+            -- The application writes under SAVEPOINT. Its subtransaction has a separate xmin.
+            select from pg_catalog.pg_locks l where l.pid=pg_backend_pid()
+              and l.locktype='transactionid' and l.mode='ExclusiveLock' and l.granted
+              and l.transactionid=d.xmin)))
     then raise check_violation using message='decision references must be inserted with the decision'; end if;
   end if;
   return new;

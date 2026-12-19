@@ -9,6 +9,16 @@ create table operation_shapes (
 );
 select seal_version_table('nebula_graph.operation_shapes');
 
+-- Cleanup calls are replayable independently of ordinary operation receipts.
+create table cleanup_receipts (
+  owner_id text not null check(owner_id='owner-mvp'), id text not null,
+  element_id text not null, operation_key text not null check(length(operation_key) between 1 and 200),
+  fingerprint text not null check(fingerprint ~ '^[0-9a-f]{64}$'),
+  step bigint not null check(step>0), result text not null
+    check(octet_length(result)<=262144 and jsonb_typeof(result::jsonb)='object'),
+  primary key(owner_id,id), unique(owner_id,element_id), unique(owner_id,operation_key,step)
+);
+select seal_version_table('nebula_graph.cleanup_receipts');
 create view version_payloads with (security_invoker=true) as
   select v.owner_id,v.id,v.kind,s.element_id,s.labels,s.outer_keys,s.outer_revision,
     s.null_node_type,s.command_fingerprint,s.search_text,
@@ -29,7 +39,11 @@ create view typed_properties with (security_invoker=true) as
   from version_payloads
   union all
   select s.owner_id,s.id,s.kind,s.element_id,s.labels,q.p,(q.p->>'payload_json')::jsonb v
-  from operation_shapes s join operation_properties q using(owner_id,id,kind);
+  from operation_shapes s join operation_properties q using(owner_id,id,kind)
+  union all
+  select owner_id,id,'FounderGraphCleanupAudit',element_id,array['FounderGraphCleanupAudit'],
+    jsonb_build_object('id',id,'owner_id',owner_id,'key',operation_key,'fingerprint',fingerprint,
+      'journal_sequence',step,'result',result),null::jsonb from cleanup_receipts;
 
 create view typed_nodes with (security_invoker=true) as
   select owner_id,id,kind,element_id,jsonb_build_object(
@@ -57,7 +71,11 @@ begin
   insert into operation_shapes(owner_id,id,kind,element_id,labels)
     select owner_id,id,kind,element_id,labels from jsonb_to_recordset(batch)
       n(owner_id text,id text,kind text,element_id text,labels text[])
-    where kind like 'FounderGraph%';
+    where kind in ('FounderGraphJob','FounderGraphAudit','FounderGraphHistory');
+  insert into cleanup_receipts(owner_id,id,element_id,operation_key,fingerprint,step,result)
+    select owner_id,id,element_id,p->>'key',p->>'fingerprint',(p->>'journal_sequence')::bigint,p->>'result'
+    from jsonb_to_recordset(batch) n(owner_id text,id text,kind text,element_id text,p jsonb)
+    where kind='FounderGraphCleanupAudit';
 end $$;
 
 create function prepare_links(records jsonb) returns jsonb

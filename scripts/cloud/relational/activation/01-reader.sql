@@ -9,7 +9,7 @@ begin
     'core_section_shapes','core_body_nulls','sources','source_versions','passages',
     'claims','evidence','facets','section_claims','section_evidence','source_load_shapes',
     'relations','relation_evidence','campaigns','campaign_states','research_runs','run_evidence',
-    'decisions','decision_refs','graph_jobs','events','operation_property_keys','operation_shapes','link_witnesses'
+    'decisions','decision_refs','graph_jobs','events','operation_property_keys','operation_shapes','link_witnesses','cleanup_receipts'
   ] loop
     execute format('create policy private_read on nebula_graph.%I for select
       to nebula_graph_reader,nebula_graph_writer using(owner_id=''owner-mvp'')',t);
