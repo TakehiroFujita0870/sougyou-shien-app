@@ -53,7 +53,11 @@ create function nebula_graph.check_relation_evidence_insert() returns trigger
 language plpgsql set search_path=pg_catalog,nebula_graph,pg_temp as $$
 begin
   if not exists (select from relations r where (r.owner_id,r.id)=(new.owner_id,new.relation_id)
-      and r.xmin=pg_current_xact_id()::xid)
+      and (r.xmin=pg_current_xact_id()::xid or exists (
+            -- The application writes under SAVEPOINT. Its subtransaction has a separate xmin.
+            select from pg_catalog.pg_locks l where l.pid=pg_backend_pid()
+              and l.locktype='transactionid' and l.mode='ExclusiveLock' and l.granted
+              and l.transactionid=r.xmin)))
   then raise check_violation using message='relation references are immutable'; end if;
   return new;
 end $$;

@@ -168,7 +168,11 @@ create function nebula_graph.check_section_insert() returns trigger language plp
 set search_path=pg_catalog,nebula_graph,pg_temp as $$
 begin
   if not exists(select from reports r where r.owner_id=new.owner_id and r.id=new.report_id
-                and r.xmin=pg_current_xact_id()::xid)
+                and (r.xmin=pg_current_xact_id()::xid or exists (
+            -- The application writes under SAVEPOINT. Its subtransaction has a separate xmin.
+            select from pg_catalog.pg_locks l where l.pid=pg_backend_pid()
+              and l.locktype='transactionid' and l.mode='ExclusiveLock' and l.granted
+              and l.transactionid=r.xmin)))
   then raise check_violation using message='report references are immutable'; end if;
   return new;
 end $$;

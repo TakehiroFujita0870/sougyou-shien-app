@@ -25,14 +25,14 @@ begin
   loop
     p:=row_data->'properties';
     select label into tag from jsonb_array_elements_text(row_data->'labels') label
-      where label in ('IdeaBriefVersion','FounderGraphJob','FounderGraphAudit','FounderGraphHistory');
+      where label in ('IdeaBriefVersion','FounderGraphJob','FounderGraphAudit','FounderGraphHistory','FounderGraphCleanupAudit');
     k:=coalesce(p->>'node_type',case when tag='IdeaBriefVersion' then 'idea_brief_version' else tag end);
     if row_data->>'record_type' is distinct from 'node' or nullif(row_data->>'element_id','') is null
       or jsonb_typeof(row_data->'labels') is distinct from 'array'
       or p->>'owner_id' is distinct from 'owner-mvp' or nullif(p->>'id','') is null
       or k is null or k not in ('idea','asset','person','idea_brief_version','content_chunk',
         'source','source_revision','claim','evidence','facet','relation_assertion',
-        'research_campaign','research_run','decision','FounderGraphJob','FounderGraphAudit','FounderGraphHistory')
+        'research_campaign','research_run','decision','FounderGraphJob','FounderGraphAudit','FounderGraphHistory','FounderGraphCleanupAudit')
       or (tag is not null and k<>case when tag='IdeaBriefVersion' then 'idea_brief_version' else tag end)
     then raise check_violation using message='invalid record identity'; end if;
     v:=(p->>'payload_json')::jsonb;

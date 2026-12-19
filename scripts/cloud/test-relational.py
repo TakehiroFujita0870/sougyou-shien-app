@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import runpy
 import secrets
 import subprocess
 import sys
@@ -90,6 +91,7 @@ def competing_update(connect, db):
 
 
 def migration_contract():
+    pg.paramstyle = "pyformat"
     # A second empty cluster includes the real v1 roles and the v1 intake tables.
     # The first cluster tests sealed table privileges without legacy grants.
     with isolated_postgres() as connect, connect() as db:
@@ -102,9 +104,23 @@ def migration_contract():
         for path in sorted((SCHEMAS / "integration").glob("*.sql")):
             cur.execute(path.read_text(encoding="utf-8"))
 
+        for name in ("01-reader", "02-writer"):
+            cur.execute((SCHEMAS / "activation" / f"{name}.sql").read_text(encoding="utf-8"))
+        for name in ("idea", "source"):
+            runpy.run_path(str(SCHEMAS / "integration" / f"{name}_replay.py"))["check"](connect)
+        cur.execute("""select count(*) from write_journal""")
+        assert cur.fetchone()[0] > 0
+        cur.execute("""select count(*) from runtime_nodes where
+          record->'properties'->>'id' like 'replay-%'""")
+        assert cur.fetchone()[0] == 0
+        cur.execute("""select has_table_privilege('nebula_graph_reader','input_nodes','insert'),
+            has_table_privilege('nebula_graph_writer','record_versions','update'),
+            has_table_privilege('nebula_graph_writer','write_journal','select'),
+            has_table_privilege('anon','input_edges','insert')""")
+        assert not any(cur.fetchone())
+
 
 def compare_source_text(cur):
-    sys.path.insert(0, str(SCHEMAS.parents[2] / "backend"))
     from nebula.founder_graph import Source, Status
     from nebula.founder_graph_neo4j_codec import node_properties
 
@@ -117,6 +133,7 @@ def compare_source_text(cur):
 
 
 def main():
+    sys.path.insert(0, str(SCHEMAS.parents[2] / "backend"))
     with isolated_postgres() as connect, connect() as db:
         cur = db.cursor()
         cur.execute("""
