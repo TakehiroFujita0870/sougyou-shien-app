@@ -8,7 +8,7 @@ from nebula.graph_admin_mcp import definitions, validate_input
 
 
 # Bump when the rules for projecting, sorting or authorizing graph data change.
-_VERSION = 1
+_VERSION = 2
 _READ = """
 SELECT g.generation, statement_timestamp(), a.projection->>'snapshot_id',
        a.projection->'summary', jsonb_array_length(items.collection),

@@ -21,6 +21,7 @@ from .founder_graph import (
     ContentChunk,
     EgressPolicy,
     Evidence,
+    Facet,
     Idea,
     NodeType,
     Provenance,
@@ -450,6 +451,24 @@ def _decode_evidence(row: Mapping[str, Any], payload: Mapping[str, Any], owner: 
     return evidence
 
 
+def _decode_facet(payload: Mapping[str, Any]) -> Facet:
+    # The shared assertion validator requires an explicit typed share policy
+    # at both endpoints. Never infer one from the surrounding relationship.
+    values = dict(payload)
+    try:
+        normalized = values.pop("normalized_value")
+        if not values.get("status") or not values.get("egress_policy"):
+            raise GraphReadNotFoundError(_NOT_FOUND)
+        values["created_at"] = datetime.fromisoformat(values["created_at"])
+        values["provenance"] = _decode_provenance(values["provenance"])
+        facet = Facet(**values)
+    except (KeyError, TypeError, ValueError):
+        raise GraphReadNotFoundError(_NOT_FOUND) from None
+    if normalized != facet.normalized_value or facet.id != payload["id"] or facet.owner_id != payload["owner_id"]:
+        raise GraphReadNotFoundError(_NOT_FOUND)
+    return facet
+
+
 def _decode_assertion_record(record: _Record, owner: str) -> RelationAssertion:
     row = _node_row(record)
     row.update({
@@ -494,6 +513,8 @@ def _decode_node(
         node = _hydrate_correction(NodeType.CLAIM, payload)
     elif kind == NodeType.EVIDENCE.value:
         node = _decode_evidence(row, payload, owner)
+    elif kind == NodeType.FACET.value:
+        node = _decode_facet(payload)
     else:
         try:
             node = _SnapshotNode(
@@ -1226,9 +1247,14 @@ class PostgresGraphSearchPort:
                 else:
                     node, view = _decode_node(record, owner, allow_noncurrent_history=True)
             except GraphReadNotFoundError:
-                # Invalid proof rows make their RelationAssertion fail closed;
-                # malformed seed/endpoint rows cannot enter search results.
+                # A missing proof or classification invalidates its path, not
+                # an independently authorized search hit. Never drop a seed,
+                # a requested assertion's support or a revision-family guard.
                 if not assertion_only and record.node_type == NodeType.RELATION_ASSERTION.value:
+                    continue
+                if not assertion_only and identity not in seed_ids and record.node_type in {
+                    NodeType.EVIDENCE.value, NodeType.FACET.value,
+                }:
                     continue
                 raise
             if identity in decoded:

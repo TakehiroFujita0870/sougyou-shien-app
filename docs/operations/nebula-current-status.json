@@ -1,18 +1,20 @@
 {
-  "updated_at": "2026-12-19T03:42:41Z",
-  "baseline_main": "7085a2efee85",
+  "updated_at": "2026-12-19T04:50:43Z",
+  "baseline_main": "a3e2195739b1",
   "items": [
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "not_started", "verification": "not_verified", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "全体計画 R-0 の棚卸しと設計まで。次は R-1・2・2a で一案から判断基準と出典をたどる読取、分類の共有区分と旧形式の例外を検証する。稼働中の保存先を維持している。",
-      "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"}]
+      "note": "用途別の表を採用。次は R-3a の隔離試験。先行試験と本番切替は区別し、未照合の検索差と権限差を残したまま切り替えない。",
+      "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"},
+        {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-relational-read-proof", "result": "passed", "reference": "R-1・2。合成の現行案、旧版、複数の判断基準と支持・反証を一案一行で照合。本番の旧章・前版・根拠の明示参照は読取集計のみ。旧引用の位置は補完しない。"}]
     },
     {
       "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
-      "implementation": "implemented", "verification": "failed", "delivery": "main", "runtime": "active", "next_action": "repair",
-      "note": "R-2a で復元時の共有区分の扱いを検証し、本人・現行版・根拠・共有の検査を維持して修正する。既存の分類関係の有効性は個別に確認する。",
-      "evidence": [{"recorded_at": "2026-12-19T03:42:41Z", "scope": "cloud-facet-relation-synthetic", "result": "failed", "reference": "7085a2efee85 の合成試験で共有可の分類が復元経路で関係を失った。区分だけを正規の型に合わせた比較で表示され、非共有は表示されなかった。"}]
+      "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "not_deployed", "next_action": "verify",
+      "note": "R-2a は配信前。稼働版の分類候補を一律に有効とせず、配信後に有効な端点と根拠を持つ関係だけを新しい監査結果で照合する。",
+      "evidence": [{"recorded_at": "2026-12-19T03:42:41Z", "scope": "cloud-facet-relation-synthetic", "result": "failed", "reference": "7085a2efee85 の合成試験で共有可の分類が復元経路で関係を失った。区分だけを正規の型に合わせた比較で表示され、非共有は表示されなかった。"},
+        {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-facet-relation-synthetic", "result": "passed", "reference": "同一章の共有分類が監査と検索で復元され、非共有・別所有者・古い版・不明な端点を除外。隔離 PostgreSQL 17 で旧監査キャッシュを再作成。"}]
     },
     {
       "id": "cloud_immediate_index", "title": "新規保存直後の検索反映", "scope": "committed-mcp-write-targeted-search-index",
@@ -35,7 +37,7 @@
     {
       "id": "cloud_search_index", "title": "共有可能な記録のクラウド検索索引", "scope": "owner-shareable-resumable-hybrid-search-index",
       "implementation": "implemented", "verification": "passed", "delivery": "main", "runtime": "active", "next_action": "none",
-      "note": "共有可の現行記録で初期索引を作成した。日本語キーワードと意味検索の順位を統合し、上位8件から根拠を確認して2段先までたどる。再順位付けは上位8件、クラウドMCPの返却は1ページ最大3件で、続きを取得できる。通常のChatGPT接続への切替はcloud_product_cutoverを参照。",
+      "note": "共有可の現行記録で初期索引を作成した。日本語キーワードと意味検索の順位を統合し、上位8件から根拠を確認して2段先までたどる。再順位付けは上位8件、クラウドMCPの返却は1ページ最大3件で、続きを取得できる。初期作成の成功は全件一致を保証しない。旧形式の引用が隣接する主張と旧履歴付き分類は、修正版の配信後に適格性を再確認して該当分だけ補正する。",
       "evidence": [{"recorded_at": "2026-12-12T01:25:37Z", "scope": "owner-shareable-resumable-hybrid-search-index", "result": "partial", "reference": "PR #501、main 449eea8c009a。索引unit11件・index runtime6件・search runtime11件、合成PG17のtrigger/旧版無効化/共有範囲/排他/権限/再試行境界が成功。独立レビューで最後の試行の版変更による待機停止を修正。DB適用後も元1117ノード/441関係・public6表を保持し、作業表0/索引0、一般アプリとreaderの作業表権限なし。"}, {"recorded_at":"2026-12-14T00:18:51Z","scope":"owner-shareable-resumable-hybrid-search-index","result":"passed","reference":"専用Worker 69c8a5f0。全220件の未処理から再開して待ち・処理中・失敗0。検索文書は異なる266件、全件共有可・現行・ベクトルあり。本人専用MCPの日本語2問で各HTTP 200と関連する結果3件。手動停止中に15分定期処理1回のsuccessと待ち1件減・登録1件増を観測。検索の速度分布と品質比較は未測定。"}, {"recorded_at":"2026-12-14T00:27:01Z","scope":"owner-shareable-resumable-hybrid-search-index","result":"passed","reference":"実配備d7246772。件数指定なしの日本語検索で既知の題名が1ページ目に一致。1・2ページ目に3件ずつ、6件すべて異なる記録を確認。別の自然な日本語質問も件数指定なしで関連する3件を返した。公式SQLで索引266件・待ち0を再確認。"}]
     },
     {

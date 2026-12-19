@@ -8,9 +8,13 @@ from dataclasses import replace
 import pytest
 
 from nebula.founder_graph import (
+    Claim,
     EgressPolicy,
+    Evidence,
+    Facet,
     Idea,
     NodeType,
+    RelationAssertion,
     RelationType,
     Relationship,
     Source,
@@ -225,6 +229,68 @@ def test_fetch_grounded_assertion_checks_both_endpoints_and_the_current_brief(mo
     edges[0]["edge_record"]["start_node_element_id"] = "unrelated"
     with pytest.raises(GraphReadNotFoundError):
         tx.port.fetch_relation_assertion(assertion.id, owner_id=OWNER)
+
+
+def test_shared_facet_is_reachable_from_an_idea_beside_legacy_report_history(monkeypatch):
+    from nebula.idea_brief import IdeaBriefSection, IdeaBriefVersion
+
+    idea = _nodes()[0]
+    facet = Facet(owner_id=OWNER, namespace="market", value="Synthetic term", egress_policy=EgressPolicy.SHAREABLE)
+    brief = IdeaBriefVersion(
+        owner_id=OWNER, idea_lineage_root_id=idea.id, based_on_idea_id=idea.id,
+        egress_policy="shareable", sections=(IdeaBriefSection(index=2, content="Synthetic market"),),
+    )
+    assertion = RelationAssertion(
+        owner_id=OWNER, source_id=idea.id, target_id=facet.id, source_kind=NodeType.IDEA,
+        target_kind=NodeType.FACET, predicate=RelationType.CLASSIFIED_AS, assertion_family_id="facet-family",
+        basis="brief_hypothesis", based_on_brief_id=brief.id, based_on_brief_section_index=2,
+        egress_policy=EgressPolicy.SHAREABLE,
+    )
+    edges = [_stored_edge(assertion, idea), _stored_edge(assertion, facet), _stored_edge(idea, facet)]
+    for edge, kind in zip(edges, ("ASSERTS_FROM", "ASSERTS_TO", "HAS_REVISION")):
+        edge["edge_record"]["type"] = kind
+    legacy = edges[-1]
+    legacy["target_record"] = {
+        "element_id": brief.id, "record_type": "node", "labels": ["IdeaBriefVersion"],
+        "properties": {"id": brief.id, "owner_id": OWNER},
+    }
+    legacy["edge_record"]["end_node_element_id"] = legacy["target_element_id"] = brief.id
+    tx = _SyntheticTransaction((idea, facet, assertion), tuple(edges), idea.id)
+    monkeypatch.setattr(tx.port._briefs, "_read_brief_history", lambda owner, root: (brief,))
+
+    page = tx.port.prepare_search("Synthetic", owner_id=OWNER, embedding=[0.0] * 1024, limit=10).page
+    assert [hit.node.id for hit in page.hits] == [idea.id, facet.id]
+    assert page.hits[1].path == (idea.id, "CLASSIFIED_AS", facet.id)
+
+
+def test_legacy_evidence_does_not_hide_a_valid_claim_or_authorize_its_relationship():
+    idea = _nodes()[0]
+    claim = Claim(owner_id=OWNER, text="Synthetic need", confidence=0.8, egress_policy=EgressPolicy.SHAREABLE)
+    proof = Evidence(owner_id=OWNER, material_id="legacy", claim_id=claim.id, egress_policy=EgressPolicy.SHAREABLE)
+    assertion = RelationAssertion(
+        owner_id=OWNER, source_id=idea.id, target_id=claim.id, source_kind=NodeType.IDEA,
+        target_kind=NodeType.CLAIM, predicate=RelationType.ADDRESSES, assertion_family_id="legacy-family",
+        evidence_ids=(proof.id,), egress_policy=EgressPolicy.SHAREABLE,
+    )
+    edges = [_stored_edge(assertion, idea), _stored_edge(assertion, claim), _stored_edge(assertion, proof)]
+    for edge, kind in zip(edges, ("ASSERTS_FROM", "ASSERTS_TO", "EVIDENCED_BY")):
+        edge["edge_record"]["type"] = kind
+    tx = _SyntheticTransaction((idea, claim, assertion, proof), tuple(edges), claim.id)
+    props = tx.rows[proof.id]["record"]["properties"]
+    payload = json.loads(props["payload_json"])
+    for key in ("char_start", "char_end", "content_chunk_id"):
+        payload.pop(key)
+    payload.update(material_id=None, source_revision_id="old-version", chunk_id="old-chunk")
+    props["payload_json"] = json.dumps(payload)
+    edges[-1]["target_record"] = tx.rows[proof.id]["record"]
+
+    page = tx.port.prepare_search("Synthetic need", owner_id=OWNER, embedding=[0.0] * 1024, limit=10).page
+    assert [hit.node.id for hit in page.hits] == [claim.id]
+    assert not page.hits[0].relation_path and not page.hits[0].evidence_ids
+    with pytest.raises(GraphReadNotFoundError):
+        tx.port.fetch_relation_assertion(assertion.id, owner_id=OWNER)
+    with pytest.raises(GraphReadNotFoundError):
+        tx.port._hydrate_ids((proof.id,), OWNER)
 
 
 def test_prepare_expands_hybrid_seed_with_the_shared_two_hop_projection() -> None:
