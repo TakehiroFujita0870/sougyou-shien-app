@@ -57,7 +57,7 @@ begin
         and p->>'lease_token'=j.lease_token and p->>'lease_owner'=j.lease_owner
         and lease_time=j.lease_expires_at and at_time<j.lease_expires_at) or
       (j.state='leased' and next_state in ('pending','succeeded','failed','superseded')
-        and next_attempt=j.attempt_count and (at_time<j.lease_expires_at or
+        and next_attempt=j.attempt_count and (at_time<j.lease_expires_at or next_state='superseded' or
           (next_state='failed' and j.attempt_count=j.max_attempts and at_time>=j.lease_expires_at))) or
       (j.state='pending' and next_state='superseded' and next_attempt=j.attempt_count),false)
   then raise check_violation using message='invalid job transition'; end if;
@@ -68,7 +68,7 @@ begin
       array['candidate_manifest_json','candidate_payloads_json','updated_at']
     when next_state='superseded' then
       array['state','lease_owner','lease_token','lease_expires_at','last_transition','last_lease_token','last_error_code','updated_at']
-    when next_state='pending' then
+    when next_state in ('pending','failed') then
       array['state','lease_owner','lease_token','lease_expires_at','last_transition','last_lease_token','last_error_code','available_at','updated_at']
     else array['state','lease_owner','lease_token','lease_expires_at','last_transition','last_lease_token','last_error_code','updated_at'] end;
   if (p-allowed) is distinct from (previous-allowed) then
@@ -79,11 +79,19 @@ begin
   then raise check_violation using message='invalid job lease'; end if;
   if next_state='succeeded' and (p->>'last_transition' is distinct from 'complete'
     or p->>'last_lease_token' is distinct from j.lease_token or p->>'last_error_code' is not null)
-    or next_state='pending' and (p->>'last_transition' is distinct from 'fail'
-      or p->>'last_lease_token' is distinct from j.lease_token or nullif(p->>'last_error_code','') is null)
-    or next_state='failed' and not coalesce(
-      (p->>'last_transition'='fail' and p->>'last_lease_token'=j.lease_token) or
-      (at_time>=j.lease_expires_at and p->>'last_error_code'='attempts_exhausted'),false)
+    or next_state='superseded' and not coalesce(
+      ((p->'last_transition',p->'last_lease_token',p->'last_error_code') is not distinct from
+        (previous->'last_transition',previous->'last_lease_token',previous->'last_error_code')) or
+      (j.state='leased' and at_time<j.lease_expires_at and p->>'last_transition'='supersede'
+        and p->>'last_lease_token'=j.lease_token and p->>'last_error_code'='stale_version'),false)
+    or next_state in ('pending','failed') and (
+      (next_state='failed')<>(j.attempt_count=j.max_attempts) or not coalesce(
+        (at_time<j.lease_expires_at and p->>'last_transition'='fail'
+          and p->>'last_lease_token'=j.lease_token and nullif(p->>'last_error_code','') is not null
+          and (p->>'available_at')::timestamptz>=at_time) or
+        (next_state='failed' and at_time>=j.lease_expires_at and p->>'last_error_code'='attempts_exhausted'
+          and (p->'last_transition',p->'last_lease_token',p->'available_at') is not distinct from
+            (previous->'last_transition',previous->'last_lease_token',previous->'available_at')),false))
   then raise check_violation using message='invalid job transition receipt'; end if;
   update graph_jobs set state=next_state,attempt_count=next_attempt,
     available_at=(p->>'available_at')::timestamptz,lease_owner=p->>'lease_owner',

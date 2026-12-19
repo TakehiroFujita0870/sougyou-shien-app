@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import time
 
 import pg8000.dbapi as pg
@@ -102,6 +103,19 @@ def migration_contract():
             cur.execute(path.read_text(encoding="utf-8"))
 
 
+def compare_source_text(cur):
+    sys.path.insert(0, str(SCHEMAS.parents[2] / "backend"))
+    from nebula.founder_graph import Source, Status
+    from nebula.founder_graph_neo4j_codec import node_properties
+
+    for status in (Status.ACTIVE, Status.ARCHIVED):
+        source = Source(id="state-src", owner_id="owner-mvp", title="合成資料", status=status,
+                        current_revision_id="state-rev", revision=1)
+        p = node_properties(source)
+        cur.execute("select source_state_search(%s::jsonb)", (p["payload_json"],))
+        assert cur.fetchone()[0] == p["search_text"]
+
+
 def main():
     with isolated_postgres() as connect, connect() as db:
         cur = db.cursor()
@@ -114,6 +128,7 @@ def main():
             cur.execute(path.read_text(encoding="utf-8"))
         for path in sorted((SCHEMAS / "tests").glob("*.sql")):
             cur.execute(path.read_text(encoding="utf-8"))
+        compare_source_text(cur)
         competing_update(connect, db)
     migration_contract()
     print("PostgreSQL 17 relational checks passed")
