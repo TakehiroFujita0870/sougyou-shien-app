@@ -141,6 +141,31 @@ async def _record_failure(database: Any, env: Any, owner_id: str, lease: IndexLe
         return
 
 
+async def index_committed_record(env: Any, receipt: Any) -> str:
+    """Refresh only the saved revision. The queue rechecks sharing before inference."""
+    target_id = getattr(receipt, "target_id", None)
+    if (
+        not isinstance(target_id, str) or not target_id or target_id != target_id.strip()
+        or len(target_id) > MAX_NODE_ID_LENGTH
+    ):
+        return "unavailable"
+    try:
+        result = await process_index_queue(
+            env, owner_id=default_database.OWNER_ID, limit=1, node_id=target_id,
+        )
+        if result.claimed == 0:
+            return "not_attempted"
+        if result.failed:
+            return "unavailable"
+        if result.indexed or result.unchanged:
+            return "indexed"
+        if result.removed:
+            return "not_indexable"
+        return "pending"
+    except Exception:
+        return "unavailable"
+
+
 async def process_index_queue(
     env: Any,
     *,

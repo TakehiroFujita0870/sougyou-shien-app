@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import database
+import index_runtime
 import mcp_routes
 from nebula.founder_graph import AssetKind, EgressPolicy, Idea
 from nebula.founder_graph_read import GraphReadTimeoutError, NodeView
@@ -500,7 +501,7 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(
             PostgresCaptureWriteService, "capture_idea", autospec=True, return_value=receipt,
-        ), patch.object(mcp_routes, "process_index_queue", side_effect=index_after_commit) as indexer:
+        ), patch.object(index_runtime, "process_index_queue", side_effect=index_after_commit) as indexer:
             result = await mcp_routes.route_mcp_request(self.request(
                 "POST", "/v1/founder-graph/mcp/write/capture_idea",
                 {"title": "Synthetic shareable", "egress_policy": "shareable", "idempotency_key": "idea-index"},
@@ -521,7 +522,7 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(
             PostgresCaptureWriteService, "capture_idea", autospec=True, return_value=receipt,
-        ), patch.object(mcp_routes, "process_index_queue", side_effect=retry_pending) as indexer:
+        ), patch.object(index_runtime, "process_index_queue", side_effect=retry_pending) as indexer:
             result = await mcp_routes.route_mcp_request(self.request(
                 "POST", "/v1/founder-graph/mcp/write/capture_idea",
                 {"title": "Synthetic shareable", "egress_policy": "shareable", "idempotency_key": "idea-index"},
@@ -538,7 +539,7 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             PostgresCaptureWriteService, "capture_idea", autospec=True, return_value=receipt,
         ), patch.object(
-            mcp_routes, "process_index_queue", new_callable=AsyncMock,
+            index_runtime, "process_index_queue", new_callable=AsyncMock,
             return_value=SimpleNamespace(claimed=0, indexed=0, unchanged=0, removed=0, requeued=0, failed=0),
         ) as indexer:
             result = await mcp_routes.route_mcp_request(self.request(
@@ -554,7 +555,7 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         private_receipt = WriteReceipt("capture_source", "source-private", "source", 1, "source-private")
         with patch.object(
             PostgresCaptureWriteService, "capture_source", autospec=True, return_value=private_receipt,
-        ), patch.object(mcp_routes, "process_index_queue", new_callable=AsyncMock) as indexer:
+        ), patch.object(index_runtime, "process_index_queue", new_callable=AsyncMock) as indexer:
             private = await mcp_routes.route_mcp_request(self.request(
                 "POST", "/v1/founder-graph/mcp/write/capture_source",
                 {"url": "https://example.invalid/private", "title": "Private", "summary": "local", "idempotency_key": "source-private"},
@@ -567,7 +568,7 @@ class MpcRouteTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(
             PostgresCaptureWriteService, "capture_source", autospec=True, return_value=shareable_receipt,
         ), patch.object(
-            mcp_routes, "process_index_queue", new_callable=AsyncMock,
+            index_runtime, "process_index_queue", new_callable=AsyncMock,
             side_effect=RuntimeError("private database and source text"),
         ) as indexer:
             saved = await mcp_routes.route_mcp_request(self.request(

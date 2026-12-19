@@ -31,7 +31,11 @@ General MCP input is bounded to
 The gateway must authenticate the owner and apply its browser CSRF check before
 forwarding writes.
 
-The cloud schedule indexes one queued record every 15 minutes. Once daily at
+After an owner edits or restores an idea or asset, the Web route makes the
+same single-record indexing attempt as an MCP capture, after commit. Only a
+current shareable revision can reach inference. Archiving invalidates search
+in the write transaction. A failed refresh leaves the save intact and the
+cloud schedule processes one queued record every 15 minutes. Once daily at
 01:00 UTC it also checks at most 20 due, pending graph jobs with already-stored
 candidates. Missing candidates, terminal failures and expired leases are not
 automatically resumed. Processing rechecks the job under the owner lock, and

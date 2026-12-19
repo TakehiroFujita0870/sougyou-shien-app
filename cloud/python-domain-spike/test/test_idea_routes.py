@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import idea_routes
+import index_runtime
 from test_asset_routes import FakeRequest
 from nebula.founder_graph_write import RevisionConflictError, WriteReceipt
 
@@ -52,6 +53,28 @@ class IdeaRouteTests(unittest.IsolatedAsyncioTestCase):
             response = await idea_routes.route_idea_request(self.request("/records/idea/id/" + action, base), None)
             self.assertEqual(response.status, 200)
             self.assertEqual(self.calls[-1][0], action + "_idea")
+
+    async def test_only_committed_edits_and_restores_refresh_the_new_idea_revision(self):
+        env = object()
+        base = {"expected_revision": 0, "idempotency_key": "test-key"}
+        for action in ("edit", "archive", "restore"):
+            self.committed = False
+            commits_seen = []
+
+            async def refresh(*args, **kwargs):
+                commits_seen.append(self.committed)
+                raise RuntimeError("private detail")
+
+            request = self.request("/ideas/original", {**base, "title": "案", "description": ""}, method="PUT") \
+                if action == "edit" else self.request("/records/idea/original/" + action, base)
+            with patch.object(index_runtime, "process_index_queue", side_effect=refresh) as indexer:
+                response = await idea_routes.route_idea_request(request, env)
+            self.assertEqual(response.status, 200)
+            if action == "archive":
+                indexer.assert_not_awaited()
+            else:
+                self.assertEqual(commits_seen, [True])
+                indexer.assert_awaited_once_with(env, owner_id="owner-mvp", limit=1, node_id="idea-next")
 
     async def test_owner_and_invalid_input_never_reach_the_writer(self):
         request = self.request("/ideas/id", {}, method="PUT", owner="other")

@@ -8,6 +8,7 @@ from unittest.mock import patch
 import asset_routes
 from nebula.founder_graph_postgres_asset_write import PostgresAssetWriteService as ActualAssetWriteService
 import database
+import index_runtime
 from nebula.founder_graph import AssetKind
 from nebula.founder_graph_write import (
     GraphWriteError,
@@ -162,6 +163,59 @@ class AssetRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call[:6], ("revise_asset", "asset-1", "Edited", "Summary", 4, "edit-1"))
         self.assertEqual(call[6].value, "criterion")
         self.assertEqual(self.transactions, [True])
+
+    async def test_refresh_only_new_asset_after_commit_and_keep_success_on_index_failure(self):
+        env = object()
+        events = []
+
+        @asynccontextmanager
+        async def transaction(_env, *, write):
+            yield FakeCursor()
+            events.append("commit")
+
+        async def unavailable(*args, **kwargs):
+            events.append("index")
+            raise RuntimeError("private error")
+
+        receipt = WriteReceipt("revise_asset", "asset-new", "asset", 5, "edit-1")
+        with patch.object(database, "cursor_transaction", transaction), patch.object(
+            self.port, "revise_asset", return_value=receipt,
+        ), patch.object(index_runtime, "process_index_queue", side_effect=unavailable) as indexer:
+            result = await asset_routes.route_asset_request(self.request("PUT", "/assets/asset-old", {
+                "name": "Edited", "description": "Summary", "expected_revision": 4,
+                "idempotency_key": "edit-1",
+            }), env)
+        self.assertEqual(events, ["commit", "index"])
+        indexer.assert_awaited_once_with(env, owner_id=OWNER, limit=1, node_id="asset-new")
+        self.assertEqual((result.status, result.body), (200, {"id": "asset-new", "revision": 5, "replayed": False}))
+
+    async def test_archive_and_failed_commit_never_refresh_restore_does(self):
+        env = object()
+
+        @asynccontextmanager
+        async def failed(_env, *, write):
+            yield FakeCursor()
+            raise database.DatabaseUnavailable()
+
+        async def send(action):
+            return await asset_routes.route_asset_request(self.request("POST", f"/records/asset/id/{action}", {
+                "expected_revision": 1, "idempotency_key": action,
+            }), env)
+
+        with patch.object(index_runtime, "process_index_queue") as indexer:
+            self.assertEqual((await send("archive")).status, 200)
+            with patch.object(database, "cursor_transaction", failed):
+                self.assertEqual((await send("restore")).status, 503)
+            indexer.assert_not_awaited()
+            self.assertEqual((await send("restore")).status, 200)
+            indexer.assert_awaited_once_with(env, owner_id=OWNER, limit=1, node_id="id")
+
+    async def test_missing_or_malformed_receipt_never_claims_unrelated_work(self):
+        with patch.object(index_runtime, "process_index_queue") as indexer:
+            for value in (None, "", 0, " id", "x" * 201):
+                status = await index_runtime.index_committed_record(object(), SimpleNamespace(target_id=value))
+                self.assertEqual(status, "unavailable")
+            indexer.assert_not_awaited()
 
     async def test_encoded_slash_asset_id_matches_the_existing_client_contract(self):
         request = self.request("PUT", "/assets/asset%2F1", {
