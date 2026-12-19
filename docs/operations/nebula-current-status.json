@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-19T06:31:05Z",
-  "baseline_main": "f08a31a01171",
+  "updated_at": "2026-12-19T06:35:29Z",
+  "baseline_main": "6dc906520775",
   "items": [
     {
       "id": "constellation_preview", "title": "点と線で描く星図の合成試作", "scope": "constellation-desktop-synthetic",
@@ -11,7 +11,7 @@
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "R-4 を終え R-5a の本人画面と監査の読み取り候補を隔離環境で確認中。次は共有検索・監査の全ページ、書き込みと復元を検証。本番は旧形式のまま。",
+      "note": "R-5b のうち、処理待ちの更新と試験資料の除外・復元を隔離検証。次は実際の書き込み経路・復帰、R-5a の共有読み取りと照合を続ける。",
       "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"},
         {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-relational-read-proof", "result": "passed", "reference": "R-1・2。合成の現行案、旧版、複数の判断基準と支持・反証を一案一行で照合。本番の旧章・前版・根拠の明示参照は読取集計のみ。旧引用の位置は補完しない。"},
         {"recorded_at": "2026-12-19T05:37:34Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-3a。scripts/cloud/test-relational.py で PostgreSQL 17 の台帳・案・資産・旧章、競合、復元、別所有者の参照と非公開メモの拒否を隔離検証。"},
@@ -22,7 +22,8 @@
         {"recorded_at": "2026-12-19T06:13:10Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "隔離 PostgreSQL 17 の変換・復元試験。線と端点、出典の旧版、章の順序、証拠の帰属と元の線の有無を検証。"},
         {"recorded_at": "2026-12-19T06:16:07Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "PostgreSQL 17、合成試験と本人の暗号化コピーの隔離試行。現行の業務・運用記録と線が共有区分・原文・順序・出典を含めて一致。"},
         {"recorded_at": "2026-12-19T06:22:23Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "暗号化コピーを PostgreSQL 17 へ隔離復元。旧形式の全行を投影・保全・受付結果に分類して二度照合。欠落、重複、照合値の差なし。合成試験で所有者混在・項目欠落・再実行時の原本の変化を拒否。"},
-        {"recorded_at": "2026-12-19T06:31:05Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "本人用の新しい読み取りを PostgreSQL 17 で既存の投影と合成比較。ホーム・削除済み一覧は隔離した復旧コピーでも同じ結果。公開範囲は既存判定を維持。"}]
+        {"recorded_at": "2026-12-19T06:31:05Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "本人用の新しい読み取りを PostgreSQL 17 で既存の投影と合成比較。ホーム・削除済み一覧は隔離した復旧コピーでも同じ結果。公開範囲は既存判定を維持。"},
+        {"recorded_at": "2026-12-19T06:35:29Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "PostgreSQL 17 で本人、版、状態遷移、処理権限、候補、共有設定の不変性と資料の除外・復元を合成検証。既存サービス側は変更なし。"}]
     },
     {
       "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
