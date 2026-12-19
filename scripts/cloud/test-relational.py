@@ -165,6 +165,49 @@ def check_route_snapshot(connect, cur):
     cur.execute("drop view relational_live; drop table cutover_probe")
 
 
+def check_switch(cur):
+    build = runpy.run_path(str(SCHEMAS / "transition.py"))["statements"]
+    sql = build("switch")
+    cur.execute("begin")
+    cur.execute("""insert into runtime_receipts(owner_id,idempotency_key,operation,fingerprint,receipt)
+                   values ('owner-mvp','late-request','synthetic',repeat('b',64),'{}')""")
+    try:
+        cur.execute(sql)
+    except pg.DatabaseError as exc:
+        assert exc.args[0]["C"] == "23514" and "sealed shadow" in exc.args[0]["M"]
+    else:
+        raise AssertionError("accepted stale migration")
+    finally:
+        cur.execute("rollback")
+    cur.execute("begin")
+    cur.execute(sql)
+    cur.execute("rollback")
+    cur.execute("""select to_regclass('nebula_graph.relational_live') is null,
+      has_table_privilege('nebula_graph_writer','runtime_nodes','insert'),
+      not has_table_privilege('nebula_graph_writer','input_nodes','insert')""")
+    assert all(cur.fetchone())
+    cur.execute("begin")
+    cur.execute(sql)
+    cur.execute("commit")
+    cur.execute("""select to_regclass('nebula_graph.relational_live') is not null,
+      not has_table_privilege('nebula_graph_writer','runtime_nodes','insert'),
+      has_table_privilege('nebula_graph_writer','input_nodes','insert')""")
+    assert all(cur.fetchone())
+
+
+def check_restore(cur):
+    build = runpy.run_path(str(SCHEMAS / "transition.py"))["statements"]
+    cur.execute("begin")
+    cur.execute(build("restore"))
+    cur.execute("commit")
+    cur.execute("""select to_regclass('nebula_graph.relational_live') is null,
+      has_table_privilege('nebula_graph_writer','runtime_nodes','insert'),
+      not has_table_privilege('nebula_graph_writer','input_nodes','insert'),
+      (select count(*) from runtime_nodes where record->'properties'->>'id' like 'replay-%')>0,
+      (select count(*) from write_journal)>0""")
+    assert all(cur.fetchone())
+
+
 def migration_contract(*, search=False):
     pg.paramstyle = "pyformat"
     # A second empty cluster includes the real v1 roles and the v1 intake tables.
@@ -193,10 +236,11 @@ def migration_contract(*, search=False):
         cur.execute("begin isolation level repeatable read")
         cur.execute("select migrate_v1()")
         cur.execute("commit")
-        for name in ("01-reader", "02-writer"):
-            cur.execute((SCHEMAS / "activation" / f"{name}.sql").read_text(encoding="utf-8"))
         if search:
-            cur.execute((SCHEMAS / "activation/03-index.sql").read_text(encoding="utf-8"))
+            check_switch(cur)
+        else:
+            for name in ("01-reader", "02-writer"):
+                cur.execute((SCHEMAS / "activation" / f"{name}.sql").read_text(encoding="utf-8"))
         with connect() as stale:
             snapshot = stale.cursor()
             snapshot.execute("begin isolation level repeatable read")
@@ -226,6 +270,7 @@ def migration_contract(*, search=False):
         assert not any(cur.fetchone())
         if search:
             runpy.run_path(str(SCHEMAS / "integration/search_replay.py"))["check"](connect)
+            check_restore(cur)
         else:
             cur.execute((SCHEMAS / "activation/tests/reverse.sql").read_text(encoding="utf-8"))
 
