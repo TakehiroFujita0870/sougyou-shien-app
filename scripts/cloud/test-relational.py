@@ -195,6 +195,46 @@ def check_switch(cur):
     assert all(cur.fetchone())
 
 
+def check_retire(cur):
+    build = runpy.run_path(str(SCHEMAS / "transition.py"))["statements"]
+    sql = build("retire")
+    # A problem can require immediate recovery before reads have been retired.
+    cur.execute("begin")
+    cur.execute(build("restore"))
+    cur.execute("select to_regclass('nebula_graph.relational_live') is null")
+    assert cur.fetchone()[0]
+    cur.execute("rollback")
+    cur.execute("begin")
+    try:
+        cur.execute("revoke select on import_chunks from nebula_graph_reader")
+        cur.execute(sql)
+    except pg.DatabaseError as exc:
+        assert exc.args[0]["C"] == "23514" and "read privileges" in exc.args[0]["M"]
+    else:
+        raise AssertionError("accepted unknown legacy grants")
+    finally:
+        cur.execute("rollback")
+    cur.execute("begin")
+    cur.execute(sql)
+    cur.execute("rollback")
+    cur.execute("select has_table_privilege('nebula_graph_reader','read_nodes','select')")
+    assert cur.fetchone()[0]
+    cur.execute("begin")
+    cur.execute(sql)
+    cur.execute("commit")
+    for role in ("nebula_graph_reader", "nebula_graph_writer"):
+        cur.execute("begin")
+        cur.execute("set local role " + role)
+        try:
+            cur.execute("select 1 from read_nodes limit 1")
+        except pg.DatabaseError as exc:
+            assert exc.args[0]["C"] == "42501"
+        else:
+            raise AssertionError("legacy read still available")
+        finally:
+            cur.execute("rollback")
+
+
 def check_restore(cur):
     build = runpy.run_path(str(SCHEMAS / "transition.py"))["statements"]
     cur.execute("begin")
@@ -238,6 +278,7 @@ def migration_contract(*, search=False):
         cur.execute("commit")
         if search:
             check_switch(cur)
+            check_retire(cur)
         else:
             for name in ("01-reader", "02-writer"):
                 cur.execute((SCHEMAS / "activation" / f"{name}.sql").read_text(encoding="utf-8"))
@@ -269,8 +310,9 @@ def migration_contract(*, search=False):
             has_table_privilege('anon','input_edges','insert')""")
         assert not any(cur.fetchone())
         if search:
-            runpy.run_path(str(SCHEMAS / "integration/search_replay.py"))["check"](connect)
-            check_restore(cur)
+            runpy.run_path(str(SCHEMAS / "integration/search_replay.py"))["check"](
+                connect, restore=lambda: check_restore(cur)
+            )
         else:
             cur.execute((SCHEMAS / "activation/tests/reverse.sql").read_text(encoding="utf-8"))
 

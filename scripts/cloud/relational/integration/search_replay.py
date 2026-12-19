@@ -1,5 +1,6 @@
 """Compare legacy and relational search hydration on Japanese synthetic cases."""
 import json
+import runpy
 from pathlib import Path
 
 from nebula.founder_graph import EgressPolicy, Idea, Source, SourceRevision
@@ -9,7 +10,7 @@ from nebula.founder_graph_postgres_index import PostgresGraphIndexPort, _INDEX_N
 from nebula.founder_graph_postgres_search import PostgresGraphSearchPort, public_search_text, _SEARCH_CANDIDATES
 
 
-def check(connect):
+def check(connect, *, restore):
     fixture = Path(__file__).resolve().parents[2] / "search-feasibility/fixture.json"
     data = json.loads(fixture.read_text(encoding="utf-8"))
     cases = data["cases"] + [
@@ -89,7 +90,27 @@ def check(connect):
 
         transaction("nebula_graph_writer", populate_index)
 
+        def retired():
+            from nebula.founder_graph_postgres_relational_backup import export_snapshot
+            fetch = fetcher(True)
+            port = PostgresGraphSearchPort(fetch, owner_id=owner)
+            for i, case in enumerate(cases):
+                key = ids[case["id"]][0]
+                params = dict(owner_id=owner, query=case["query"], embedding=json.dumps(vector(i)), seed_limit=50)
+                hits = fetch(_SEARCH_CANDIDATES, params)
+                assert any(hit["node_id"] == key and hit["semantic_rank"] == 1 for hit in hits)
+                assert case["text"] in signature(port, key)[0][key]
+                assert all(hit["node_id"] != private for hit in hits)
+            frames = export_snapshot(fetch, owner_id=owner)
+            parse = runpy.run_path(str(Path(__file__).parents[2] / "restore-relational.py"))["parse_snapshot"]
+            _, counts = parse(frames.splitlines())
+            assert counts["write_journal"] > 0 and counts["ideas"] >= len(cases)
+
+        transaction("nebula_graph_reader", retired, read=True)
+
         def compare():
+            from nebula.founder_graph_postgres_backup import export_snapshot
+            assert export_snapshot(fetcher(False), owner_id=owner)
             legacy_fetch, new_fetch = fetcher(False), fetcher(True)
             legacy = PostgresGraphSearchPort(legacy_fetch, owner_id=owner)
             relational = PostgresGraphSearchPort(new_fetch, owner_id=owner)
@@ -118,6 +139,7 @@ def check(connect):
             assert not any("秘密の記録" in body for body in after[0].values())
 
         raw.execute((Path(__file__).parents[1] / "activation/tests/reverse.sql").read_text(encoding="utf-8"))
+        restore()
         raw.execute("analyze")
         transaction("nebula_graph_reader", compare, read=True)
     finally:
