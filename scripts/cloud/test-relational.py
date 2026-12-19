@@ -22,7 +22,9 @@ def isolated_postgres(*, search=False, private=False):
     def docker(*args, check=True):
         return subprocess.run(
             [os.environ.get("NEBULA_DOCKER_CLI", "docker"), *args],
-            capture_output=True, text=True, timeout=120, check=check,
+            # Docker Desktop via WSL can drain inherited stdin even for
+            # non-interactive commands. Only the restorer may read the archive.
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, check=check,
             env={**os.environ, "POSTGRES_PASSWORD": password,
                  "WSLENV": os.environ.get("WSLENV", "") + ":POSTGRES_PASSWORD/w"},
         )
