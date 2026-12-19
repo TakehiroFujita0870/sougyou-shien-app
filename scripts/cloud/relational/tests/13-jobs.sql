@@ -28,16 +28,23 @@ create function pg_temp.job_exit(delta jsonb) returns void language sql as $$
       "lease_expires_at":null,"updated_at":"2030-01-01T00:00:01+09:00"}'::jsonb||delta))
  from typed_nodes where id='job-r4'
 $$;
+select pg_temp.reject($q$select pg_temp.job_exit('{}')$q$,'23514');
 select pg_temp.reject($q$select pg_temp.job_exit('{"last_transition":"supersede",
-  "last_error_code":"stale_version","last_lease_token":"wrong"}')$q$,'23514');
+  "last_error_code":"stale_version","last_lease_token":"synthetic-token"}')$q$,'23514');
 select pg_temp.reject($q$select pg_temp.job_exit('{"state":"failed","last_transition":"fail",
   "last_lease_token":"synthetic-token","last_error_code":"failure","available_at":"2030-01-01T00:00:05+09:00"}')$q$,'23514');
 do $$ begin
   begin
-    perform pg_temp.job_exit('{}');
-    raise sqlstate 'Z0001';
-  exception when sqlstate 'Z0001' then null; end;
-  begin
+    update record_versions set is_head=false where owner_id='owner-mvp' and id='idea-r4';
+    insert into record_versions(owner_id,id,kind,family_id,revision,prev_id,status,created_at)
+    values ('owner-mvp','idea-r4-next','idea','idea-r4',1,'idea-r4','draft',now());
+    insert into ideas(owner_id,id,title) values ('owner-mvp','idea-r4-next','合成改訂');
+    perform pg_temp.reject($q$select pg_temp.job_exit('{"last_transition":"supersede",
+      "last_error_code":"stale_version","last_lease_token":"wrong"}')$q$,'23514');
+    begin
+      perform pg_temp.job_exit('{}');
+      raise sqlstate 'Z0001';
+    exception when sqlstate 'Z0001' then null; end;
     perform pg_temp.job_exit('{"last_transition":"supersede","last_error_code":"stale_version",
       "last_lease_token":"synthetic-token"}');
     raise sqlstate 'Z0001';

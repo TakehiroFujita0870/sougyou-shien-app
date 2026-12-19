@@ -61,6 +61,12 @@ begin
           (next_state='failed' and j.attempt_count=j.max_attempts and at_time>=j.lease_expires_at))) or
       (j.state='pending' and next_state='superseded' and next_attempt=j.attempt_count),false)
   then raise check_violation using message='invalid job transition'; end if;
+  if next_state='superseded' and not exists (
+    select from record_versions v where v.owner_id=j.owner_id and v.is_head
+      and v.family_id=j.idea_lineage_root_id and
+      ((v.kind='idea' and v.id<>j.based_on_idea_id) or
+       (v.kind='idea_brief_version' and v.id<>j.brief_id))
+  ) then raise check_violation using message='job still references current versions'; end if;
   allowed:=case
     when next_state='leased' and next_attempt=j.attempt_count+1 then
       array['state','attempt_count','lease_owner','lease_token','lease_expires_at','updated_at']
