@@ -32,7 +32,10 @@ export function shortLabel(label) {
   return characters.length > 16 ? `${characters.slice(0, 16).join('')}…` : label;
 }
 
+export const SKY = Symbol('constellation');
 export function starRadius(node) {
+  if (node[SKY] && node.kind === 'idea') return 10;
+  if (node[SKY] && node.category === 'criterion') return 15;
   if (node.kind === 'asset' && node.category === 'criterion') return 16;
   if (node.kind === 'facet') {
     if (!Number.isInteger(node.abstractionDepth) || node.abstractionDepth < 0) return 11;
@@ -46,12 +49,20 @@ export function starRadius(node) {
 
 const ALWAYS_LABELLED_KINDS = new Set(['idea', 'facet']);
 
+export function labelRadius(node) {
+  const radius = starRadius(node);
+  if (!node[SKY]) return radius;
+  if (node.category==='criterion' || node.kind==='facet') return radius * .61;
+  if (node.kind==='idea') return radius * .73;
+  return radius;
+}
+
 function graphLabelBounds(node, label, scale, measureText, anchor) {
   if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) return null;
   const fontSize = 12 / scale;
   const measuredWidth = measureText(label, fontSize);
   const width = Number.isFinite(measuredWidth) ? measuredWidth : Array.from(label).length * fontSize * 0.75;
-  const gap = starRadius(node) + 5 / scale;
+  const gap = labelRadius(node) + 5 / scale;
   const boxWidth = Math.max(width, 8 / scale) + 8 / scale;
   const halfHeight = 8 / scale;
   const left = anchor.includes('left') ? node.x - gap - boxWidth
@@ -90,10 +101,10 @@ function addToGrid(bounds, grid, size) {
   }
 }
 
-export function graphLabelPlacements(nodes, globalScale, priorityIds = new Set(), hoveredId = '', measureText = (label, size) => Array.from(label).length * size * 0.75, viewport, previous = new Map()) {
+export function graphLabelPlacements(nodes, globalScale, priorityIds = new Set(), hoveredId = '', measureText = (label, size) => Array.from(label).length * size * 0.75, viewport, previous = new Map(), sky = false) {
   const scale = Number.isFinite(globalScale) ? Math.max(globalScale, 0.1) : 1;
   const emphasized = priorityIds instanceof Set ? priorityIds : new Set(priorityIds);
-  const allLabelsAtZoom = scale >= 1.25;
+  const allLabelsAtZoom = scale >= (sky ? 2.2 : 1.25);
   const labelNodes = nodes.filter((node) => ALWAYS_LABELLED_KINDS.has(node.kind)
     || (node.kind === 'asset' && node.category === 'criterion')
     || allLabelsAtZoom || emphasized.has(node.id) || node.id === hoveredId);
@@ -103,7 +114,7 @@ export function graphLabelPlacements(nodes, globalScale, priorityIds = new Set()
   for (const node of nodes) {
     if (!Number.isFinite(node.x) || !Number.isFinite(node.y)) continue;
     const margin = 2 / scale;
-    const radius = starRadius(node) + margin;
+    const radius = labelRadius(node) + margin;
     addToGrid({
       left: node.x - radius, right: node.x + radius,
       top: node.y - radius, bottom: node.y + radius,
@@ -125,7 +136,7 @@ export function graphLabelPlacements(nodes, globalScale, priorityIds = new Set()
   const placements = new Map();
   for (const { node } of candidates) {
     const preferred = previous.get(node.id)?.anchor;
-    const anchors = [...new Set([preferred, 'right', 'left', 'top', 'bottom', 'top-right', 'top-left', 'bottom-right', 'bottom-left'].filter(Boolean))];
+    const anchors = [...new Set([preferred, sky && 'bottom', 'right', 'left', 'top', 'bottom', 'top-right', 'top-left', 'bottom-right', 'bottom-left'].filter(Boolean))];
     for (const anchor of anchors) {
       const box = graphLabelBounds(node, shortLabel(node.label), scale, measureText, anchor);
       if (viewport && (box.left < viewport.left || box.right > viewport.right

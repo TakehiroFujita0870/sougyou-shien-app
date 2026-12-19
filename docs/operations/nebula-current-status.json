@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-19T07:26:09Z",
-  "baseline_main": "85f36e1ffb1f",
+  "updated_at": "2026-12-19T07:33:46Z",
+  "baseline_main": "e964aa6c977e",
   "items": [
     {
       "id": "constellation_preview", "title": "点と線で描く星図の合成試作", "scope": "constellation-desktop-synthetic",
@@ -11,7 +11,7 @@
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "verify",
-      "note": "新旧の記録を本番で照合し、周囲の表と権限は維持。暗号化保全の隔離復元と、変更後の旧形式への復帰を検証した。新旧対応版を配信し、従来の共有監査も確認済み。通常の読み書き先は本人の切替判断まで旧形式。",
+      "note": "新旧全行の本番照合と隔離復帰が完了。保存先は切替判断まで旧形式。星雲と星の配置を描く部品を隔離試験済み。実画面への接続・表示確認は別途。",
       "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"},
         {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-relational-read-proof", "result": "passed", "reference": "R-1・2。合成の現行案、旧版、複数の判断基準と支持・反証を一案一行で照合。本番の旧章・前版・根拠の明示参照は読取集計のみ。旧引用の位置は補完しない。"},
         {"recorded_at": "2026-12-19T05:37:34Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-3a。scripts/cloud/test-relational.py で PostgreSQL 17 の台帳・案・資産・旧章、競合、復元、別所有者の参照と非公開メモの拒否を隔離検証。"},
@@ -30,7 +30,8 @@
         {"recorded_at": "2026-12-19T07:05:54Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "cloud/backup-worker/src/export-format.mjs、backend/nebula/founder_graph_postgres_relational_backup.py"},
         {"recorded_at": "2026-12-19T07:11:53Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "scripts/cloud/restore-relational.py、scripts/cloud/relational/integration/backup_replay.py"},
         {"recorded_at": "2026-12-19T07:17:53Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "cloud/python-domain-spike/src/database.py"},
-        {"recorded_at": "2026-12-19T07:26:09Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "scripts/cloud/relational/transition.py"}]
+        {"recorded_at": "2026-12-19T07:26:09Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "scripts/cloud/relational/transition.py"},
+        {"recorded_at": "2026-12-19T07:33:46Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "src/components/localNebulaSky.test.js"}]
     },
     {
       "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
