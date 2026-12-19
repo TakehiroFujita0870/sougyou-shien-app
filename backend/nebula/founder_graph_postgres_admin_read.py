@@ -279,6 +279,7 @@ class PostgresGraphAdminReadPort:
         self._snapshot_port = _SnapshotReadPort(self._owner_id)
         self._graph_reads = GraphReadService(self._snapshot_port)
         self._cache: tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...], tuple[Any, ...]] | None = None
+        self._nonshareable_edges: set[tuple[str, str, str]] = set()
         self._raw_only_node_ids: set[str] = set()
         self._assertion_index: dict[str, RelationPathStep] | None = None
         self._shareable_idea_brief_ids: dict[str, str] | None = None
@@ -292,12 +293,18 @@ class PostgresGraphAdminReadPort:
     def invalidate(self) -> None:
         """Drop request-local inventory after a same-transaction cleanup write."""
         self._cache = None
+        self._nonshareable_edges.clear()
         self._raw_only_node_ids.clear()
         self._snapshot_port.snapshot = None
         self._assertion_index = None
         self._shareable_idea_brief_ids = None
         self._family_rows_by_id.clear()
         self._family_children.clear()
+
+    def nonshareable_edges(self) -> frozenset[tuple[str, str, str]]:
+        """Keep all references in the local deletion guard, even restricted ones."""
+        self._load_inventory()
+        return frozenset(self._nonshareable_edges)
 
     def inventory(self) -> tuple[dict[str, dict[str, Any]], tuple[tuple[str, str, str], ...]]:
         payloads, edges, _legacy = self._load_inventory()
@@ -611,6 +618,7 @@ class PostgresGraphAdminReadPort:
                 raise GraphReadNotFoundError("admin graph record was not found")
             Neo4jGraphGateway._validate_idea_brief_chain(tuple(history), root_id)
 
+        restricted = set()
         edges: list[tuple[str, str, str]] = []
         edge_ids: set[str] = set()
         legacy: list[dict[str, Any]] = []
@@ -651,6 +659,8 @@ class PostgresGraphAdminReadPort:
                 edge_ids.add(edge_id)
                 relation = edge["type"]
                 edges.append((source_id, relation, target_id))
+                if properties.get("egress_policy", "shareable") != "shareable":
+                    restricted.add((source_id, relation, target_id))
                 if properties.get("status") is not None:
                     legacy.append(self._legacy_relation(edge, source_id, target_id))
             if not rows:
@@ -674,6 +684,7 @@ class PostgresGraphAdminReadPort:
             if isinstance(parent_id, str):
                 family_children.setdefault((row["node_type"], parent_id), []).append(row)
         self._family_children = family_children
+        self._nonshareable_edges = restricted
         self._cache = payloads, tuple(edges), tuple(legacy)
         return self._cache
 
