@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-19T08:15:23Z",
-  "baseline_main": "062b1d725b2b",
+  "updated_at": "2026-12-19T08:19:50Z",
+  "baseline_main": "0f1718e6b262",
   "items": [
     {
       "id": "constellation_preview", "title": "点と線で描く星図の合成試作", "scope": "constellation-desktop-synthetic",
@@ -11,7 +11,7 @@
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "implemented", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "verify",
-      "note": "本番は旧方式で稼働。本人の切替判断を待つ。新しい表で多数のつながりをたどる検索の制限超過を隔離復元先で再現し、修正した。",
+      "note": "本人の切替判断待ち。本番の新旧照合は一致し、旧方式で稼働。切替後の通常配信と新形式の日次保存からの隔離復元を確認してから、旧読取を休止する。原本は保全。",
       "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"},
         {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-relational-read-proof", "result": "passed", "reference": "R-1・2。合成の現行案、旧版、複数の判断基準と支持・反証を一案一行で照合。本番の旧章・前版・根拠の明示参照は読取集計のみ。旧引用の位置は補完しない。"},
         {"recorded_at": "2026-12-19T05:37:34Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-3a。scripts/cloud/test-relational.py で PostgreSQL 17 の台帳・案・資産・旧章、競合、復元、別所有者の参照と非公開メモの拒否を隔離検証。"},
@@ -34,7 +34,8 @@
         {"recorded_at": "2026-12-19T07:33:46Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "src/components/localNebulaSky.test.js"},
         {"recorded_at": "2026-12-19T07:45:14Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "src/components/LocalGraphCanvas.jsx"},
         {"recorded_at": "2026-12-19T07:58:14Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-8・9。旧形式・新形式の複製で監査を全ページ照合。事業関係の追加なし。通常画面の合成試験と #543 の main 検査が完了。"},
-        {"recorded_at": "2026-12-19T08:15:23Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-5a・6。検索で同じ接続先の読み直しを除き、同じ案のレポートだけを復元。元の応答・件数上限・権限と照合。"}]
+        {"recorded_at": "2026-12-19T08:15:23Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-5a・6。検索で同じ接続先の読み直しを除き、同じ案のレポートだけを復元。元の応答・件数上限・権限と照合。"},
+        {"recorded_at": "2026-12-19T08:19:50Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-7・10。旧読取休止の前後に復帰可能。旧権限の差に対する中止、新旧照合、新形式だけの隔離復元とホーム・星空・全件監査・検索を検査。"}]
     },
     {
       "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
