@@ -8,7 +8,7 @@
 
 ## R　現行の保存構造と、用途別の表に移す設計
 
-**設計段階。** 現在も PostgreSQL を使っている。以下の新しい表はまだ存在しない。新たな保存契約はこの節、採否・作業順・切替条件は[全体計画の R](nebula-implementation-master-plan.md#r-roadmap)を正本とする。後段の v2 は旧形式の読解と互換性確認に使う。旧ラベルは作成すべき表の一覧ではない。
+**隔離検証中。** 現在も PostgreSQL を使っている。新表は[隔離用の定義](../../scripts/cloud/relational/)から順に検証する。新たな保存契約はこの節、採否・作業順・切替条件は[全体計画の R](nebula-implementation-master-plan.md#r-roadmap)を正本とする。後段の v2 は旧形式の読解と互換性確認に使う。
 
 ### 現行の棚卸しと移し先
 
@@ -36,8 +36,8 @@
 | `record_versions` | 識別できる業務記録の一版。`id, kind, family_id, revision, prev_id, is_head, status, egress_policy, created_at, updated_at, provenance` | 主キー `id`、一意 `(kind,id)`。`(kind,family_id,revision)` と前版・現行印は上記の規則。来歴は送信可否を独立検査 |
 | `ideas` | 案の一版。`id, title, summary, description, source_text, tags` | 旧 Idea の各版。本文と入力原文を分け、調査済み表示は現行の判定規則から導出 |
 | `assets` | 資産の一版。`id, name, asset_kind, home_category, description, details` | 詳細種別と三つの表示区分を維持。追加順は系列の初回作成時刻と ID。旧区分欠落は表示時だけ補う |
-| `reports` | 一つの IdeaBriefVersion。`id, idea_version_id, origin, research_state, markdown, body_hash, legacy_sections, summary` | 案の正確な版を参照。レポート系列は案の系列と別管理。現行案に旧版しかない場合は旧版と示し、現行根拠へ付替えない |
-| `report_sections` | 一章の索引。`report_id, section_no, start_pos, end_pos, facts, owner_decisions, ai_inferences, unconfirmed` | 主キー `(report_id,section_no)`、章 0〜7。新規は Markdown 本文一つ。位置は再計算可。章別本文しかない旧版は元配列を保持。下書きと空章を勝手に完成扱いしない |
+| `reports` | レポート一版。`id, idea_version_id, origin, change_reason, markdown, research_run_ids` | 系列は案の先頭 ID、根拠は案の正確な版を参照。現行案に旧版しかない場合は旧版と示す。調査状態と要約は読取時に判定 |
+| `report_sections` | 一章の索引。`report_id, section_no, content, start_pos, end_pos, facts, owner_decisions, ai_inferences, unconfirmed` | 主キーは章キー、章 0〜7。Markdown と別に保存された章別の旧本文も空文字と順序を含めて保持。空章を勝手に完成扱いしない |
 | `section_claims / section_evidence` | 章ごとの主張または根拠。`report_id, section_no, position, claim_id / evidence_id` | 各表の主キーは章キー＋順序。章と対象への外部キー。元の参照順を保ち、URLだけの出典は Markdown から別途表示 |
 | `sources` | 出典の系列。`id, title, source_kind, locator, current_version_id` | 現行版への参照は同じ出典に限定。初回は出典と初版の両方を作成してから整合性を確定 |
 | `source_versions` | 取得した一版。`id, source_id, locator, retrieved_at, content, content_hash` | 一意 `(source_id,id)`。同じ出典の現行印と出典側の現行版 ID を照合。古い版も原文のまま保持 |

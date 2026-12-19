@@ -40,6 +40,8 @@ jobs:
       - name: PostgreSQL read query contracts
         run: node scripts/cloud/test-postgres-read.mjs
       - uses: astral-sh/setup-uv@v6
+      - name: PostgreSQL isolated relational contracts
+        run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-relational.py
       - name: PostgreSQL asset write transactions
         run: uv run --locked --with pg8000==1.31.8 python scripts/cloud/test-postgres-asset-write.py
       - name: PostgreSQL capture transactions
