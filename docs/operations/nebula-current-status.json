@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-19T06:04:54Z",
-  "baseline_main": "617185016a2d",
+  "updated_at": "2026-12-19T06:13:10Z",
+  "baseline_main": "1ca0bed41eaf",
   "items": [
     {
       "id": "constellation_preview", "title": "点と線で描く星図の合成試作", "scope": "constellation-desktop-synthetic",
@@ -11,14 +11,15 @@
     {
       "id": "cloud_relational_storage", "title": "非公開領域での用途別テーブルへの整理", "scope": "cloud-relational-storage-cutover",
       "implementation": "not_started", "verification": "partial", "delivery": "main", "runtime": "not_deployed", "next_action": "implement",
-      "note": "R-3 の全表に続き、R-4 の版・案・資産・レポート変換を隔離試験。次は根拠・関係・調査履歴を含む全行照合。稼働中の保存先は維持。",
+      "note": "R-4 で資料・主張・根拠・分類・意味関係と保存済みの線を隔離変換。次は運用履歴を含む逆変換と、全行の行先・再実行の照合。",
       "evidence": [{"recorded_at": "2026-12-19T03:35:59Z", "scope": "cloud-relational-inventory-only", "result": "passed", "reference": "現行の保存構造、共有監査の全ページ、旧版と根拠、検索索引、保全資料と日次保存を読取照合した。新形式の復元と切替は未実施。"},
         {"recorded_at": "2026-12-19T04:50:43Z", "scope": "cloud-relational-read-proof", "result": "passed", "reference": "R-1・2。合成の現行案、旧版、複数の判断基準と支持・反証を一案一行で照合。本番の旧章・前版・根拠の明示参照は読取集計のみ。旧引用の位置は補完しない。"},
         {"recorded_at": "2026-12-19T05:37:34Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "R-3a。scripts/cloud/test-relational.py で PostgreSQL 17 の台帳・案・資産・旧章、競合、復元、別所有者の参照と非公開メモの拒否を隔離検証。"},
         {"recorded_at": "2026-12-19T05:47:19Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "出典の版と日本語の引用範囲・原文の照合値、主張なしの旧根拠、章ごとの参照、版違いと後付けの拒否を隔離環境で確認。"},
         {"recorded_at": "2026-12-19T05:51:10Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "出典と関係の所有者、種類、版・章・引用位置、根拠の順序、期間、過去の参照の保持を PostgreSQL 17 で検査。表示時の有効性や共有可否には既存判定を用いる。"},
         {"recorded_at": "2026-12-19T05:55:17Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "調査許諾の変更と試行、候補の未提出・空・失敗、旧監査と削除済み参照を合成試験。旧形式の日次保全を本人の鍵で照合し、隔離 PostgreSQL に復元した。新形式の保全は別検査。"},
-        {"recorded_at": "2026-12-19T06:04:54Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "scripts/cloud/relational/05-ledger.sql と 06-load-core.sql。旧初版、原文・順序、非共有、循環・再登録・競合の拒否を隔離 PostgreSQL で検証。"}]
+        {"recorded_at": "2026-12-19T06:04:54Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "scripts/cloud/relational/05-ledger.sql と 06-load-core.sql。旧初版、原文・順序、非共有、循環・再登録・競合の拒否を隔離 PostgreSQL で検証。"},
+        {"recorded_at": "2026-12-19T06:13:10Z", "scope": "cloud-relational-storage-cutover", "result": "partial", "reference": "隔離 PostgreSQL 17 の変換・復元試験。線と端点、出典の旧版、章の順序、証拠の帰属と元の線の有無を検証。"}]
     },
     {
       "id": "cloud_facet_relation_read", "title": "分類と案を結ぶ関係の読取", "scope": "cloud-facet-relation-synthetic",
